@@ -6,27 +6,35 @@
 //
 
 import SwiftUI
-import SwiftData
 
 @main
 struct FieldDesignerApp: App {
-    var sharedModelContainer: ModelContainer = {
-        let schema = Schema([
-            Item.self,
-        ])
-        let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
-
-        do {
-            return try ModelContainer(for: schema, configurations: [modelConfiguration])
-        } catch {
-            fatalError("Could not create ModelContainer: \(error)")
-        }
-    }()
-
     var body: some Scene {
         WindowGroup {
             ContentView()
         }
-        .modelContainer(sharedModelContainer)
+        // Guida in linea: si apre dal menu Aiuto (⌘?) o dal pulsante della barra degli strumenti.
+        Window("Guida di \(HelpContent.appName)", id: HelpWindow.id) {
+            HelpView()
+        }
+        .commands { HelpCommands() }
+    }
+}
+
+enum HelpWindow {
+    static let id = "guida"
+}
+
+/// Sostituisce la voce predefinita del menu Aiuto con la guida dell'applicazione.
+struct HelpCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .help) {
+            Button("Guida di \(HelpContent.appName)") {
+                openWindow(id: HelpWindow.id)
+            }
+            .keyboardShortcut("?", modifiers: .command)
+        }
     }
 }
