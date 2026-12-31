@@ -1,0 +1,642 @@
+//
+//  Animations.swift
+//  FieldDesigner
+//
+//  Animazioni su una distribuzione di cariche fissata: flusso lungo le linee di campo, carica di prova che si muove
+//  nel campo, sonda che percorre un cammino con il grafico del campo.
+//
+
+import SwiftUI
+import Charts
+
+// MARK: - Flusso lungo le linee di campo
+
+/// Linee di campo con le lunghezze cumulate e (se richiesto) il modulo del campo in ogni punto: da qui si ricava,
+/// per ogni linea, il tempo di percorrenza e quindi la posizione dei punti che scorrono.
+nonisolated struct FlowData {
+    struct Path {
+        var points: [Vec3]
+        /// Lunghezza cumulata (m) fino a ciascun punto.
+        var distances: [Double]
+        /// Modulo del campo (N/C) in ciascun punto; vuoto se la velocità non dipende dal campo.
+        var magnitudes: [Double]
+    }
+
+    var paths: [Path]
+    /// Media geometrica del modulo del campo su tutti i punti: la velocità è quella di base dove il campo vale questo.
+    var referenceMagnitude = 1.0
+
+    init(lines: [FieldLine], magnitude: ((Vec3) -> Double)?) {
+        let pointSets = lines.map(\.points)
+        var magnitudes = [[Double]](repeating: [], count: pointSets.count)
+        if let magnitude, !pointSets.isEmpty {
+            // Ogni linea è indipendente dalle altre: si calcola in parallelo (la scena non cambia nel frattempo).
+            let evaluate = UncheckedSendable(value: magnitude)
+            magnitudes.withUnsafeMutableBufferPointer { buffer in
+                let slots = UncheckedSendable(value: buffer)
+                DispatchQueue.concurrentPerform(iterations: pointSets.count) { index in
+                    slots.value[index] = pointSets[index].map { max(evaluate.value($0), 1e-300) }
+                }
+            }
+            let all = magnitudes.flatMap { $0 }
+            if !all.isEmpty { referenceMagnitude = exp(all.reduce(0) { $0 + log($1) } / Double(all.count)) }
+        }
+        paths = zip(pointSets, magnitudes).map { points, mags in
+            var distances = [0.0]
+            distances.reserveCapacity(points.count)
+            for index in points.indices.dropFirst() {
+                distances.append(distances[index - 1] + (points[index] - points[index - 1]).length)
+            }
+            return Path(points: points, distances: distances, magnitudes: mags)
+        }
+    }
+
+    /// Tempi cumulati (s) di ogni linea con punti distanziati di `spacing` metri e un periodo di 2 s per tratto.
+    /// Con la velocità dipendente dal campo il punto va più veloce dove il campo è più intenso
+    /// (proporzionale alla radice del modulo, limitata a un fattore da 0,15 a 6), e quindi si addensa dove è lento.
+    func timings(spacing: Double, fieldDependent: Bool) -> [[Double]] {
+        let base = max(spacing, 1e-12) / 2
+        return paths.map { path in
+            var tau = [0.0]
+            tau.reserveCapacity(path.points.count)
+            for index in path.points.indices.dropFirst() {
+                var speed = base
+                if fieldDependent, path.magnitudes.count == path.points.count {
+                    let magnitude = (path.magnitudes[index] + path.magnitudes[index - 1]) / 2
+                    speed *= min(max((magnitude / referenceMagnitude).squareRoot(), 0.15), 6)
+                }
+                tau.append(tau[index - 1] + (path.distances[index] - path.distances[index - 1]) / speed)
+            }
+            return tau
+        }
+    }
+}
+
+/// Memorizza i dati del flusso finché le linee (e le impostazioni) non cambiano.
+final class FlowCache {
+    private var key: [AnyHashable] = []
+    private var data: FlowData?
+    private var timings: [[Double]] = []
+    private var timingKey: [AnyHashable] = []
+
+    func render(lines: [FieldLine], fieldDependent: Bool, spacing: Double,
+                magnitude: @escaping (Vec3) -> Double) -> (FlowData, [[Double]]) {
+        let newKey: [AnyHashable] = [lines.count, lines.first?.id, lines.last?.id, fieldDependent]
+        if key != newKey || data == nil {
+            data = FlowData(lines: lines, magnitude: fieldDependent ? magnitude : nil)
+            key = newKey
+            timingKey = []
+        }
+        let quantized = (spacing * 1000).rounded()
+        let newTimingKey: [AnyHashable] = [quantized, fieldDependent]
+        if timingKey != newTimingKey, let data {
+            timings = data.timings(spacing: spacing, fieldDependent: fieldDependent)
+            timingKey = newTimingKey
+        }
+        return (data ?? FlowData(lines: [], magnitude: nil), timings)
+    }
+}
+
+// MARK: - Carica di prova
+
+/// Carica di prova che si muove nel campo. Le grandezze sono in unità SI; il tempo simulato scorre più
+/// velocemente o più lentamente di quello reale secondo `timeScale`, scelto al lancio perché il moto sia ben visibile.
+nonisolated struct TestParticle {
+    enum Status { case running, paused, captured, escaped }
+
+    var position: Vec3
+    var velocity: Vec3
+    var charge: Double
+    var mass: Double
+    /// Attrito (1/s di tempo reale): rallenta la carica come in un mezzo viscoso.
+    var damping: Double
+    /// Senza inerzia: la carica si muove sempre lungo la linea di campo, a velocità costante.
+    var followsLines: Bool
+    var trail: [Vec3]
+    /// Tempo simulato in secondi.
+    var time = 0.0
+    var timeScale: Double
+    /// Lunghezza tipica della scena (m).
+    var scale: Double
+    /// Con la vista 2D il moto resta nel piano di proiezione: componente bloccata.
+    var constrainedAxis: Axis?
+    /// Centro della scena al lancio, per riconoscere la fuga lontano.
+    var home: Vec3
+    var status = Status.running
+    var field = Vec3.zero
+
+    var force: Vec3 { field * charge }
+    var kineticEnergy: Double { 0.5 * mass * velocity.lengthSquared }
+}
+
+extension FieldScene {
+    /// Grandezza che accoppia la particella al campo: la carica nel campo elettrico, la massa in quello gravitazionale
+    /// (così F = m g e l'accelerazione è g, qualunque sia la massa).
+    var particleCoupling: Double { fieldKind == .electric ? particleCharge : particleMass }
+
+    /// Distanza dalla sorgente più vicina (cariche puntiformi, fili e superfici), per limitare il passo vicino ad esse.
+    private func nearestSourceDistance(_ p: Vec3) -> Double {
+        var best = Double.infinity
+        for source in activeSources { best = min(best, (p - source.position).length) }
+        for line in activeLineCharges { best = min(best, line.distance(to: p)) }
+        for surface in activeSurfaceCharges { best = min(best, surface.distance(to: p)) }
+        return best
+    }
+
+    /// Lancia una carica di prova da `point`; `drag` è lo spostamento trascinato (m): la carica parte con la
+    /// velocità che le farebbe percorrere quella distanza in un secondo di tempo reale.
+    func launchParticle(at point: Vec3, drag: Vec3) {
+        stopParticle()
+        let planar = viewMode == .planar
+        let axis: Axis? = planar ? projectionPlane.normal : nil
+        var position = point
+        if let axis { position[axis] = probeHeight }
+        let scale = max(planar ? viewWidth / 4 : cameraDistance / 4, 1e-3)
+        // Campo di riferimento: nel punto, o a una distanza tipica se lì è nullo.
+        let reference = max(field(at: position).length, field(at: position + Vec3(x: scale, y: 0, z: 0)).length, 1e-9)
+        let acceleration = abs(particleCoupling) / max(particleMass, 1e-30) * reference
+        // Un tratto lungo `scale` da fermo si percorre in circa 2 s di tempo reale.
+        let timeScale = max((2 * scale / max(acceleration, 1e-30)).squareRoot() / 2, 1e-9)
+        var velocity = drag / timeScale
+        if let axis { velocity[axis] = 0 }
+        particle = TestParticle(position: position, velocity: velocity, charge: particleCoupling, mass: max(particleMass, 1e-30),
+                                damping: particleDamping, followsLines: particleFollowsLines, trail: [position],
+                                timeScale: timeScale, scale: scale, constrainedAxis: axis,
+                                home: planar ? viewCenter : cameraTarget)
+        particle?.field = field(at: position)
+        runParticle()
+    }
+
+    /// Mette in pausa o riprende la carica di prova.
+    func toggleParticlePause() {
+        guard var current = particle else { return }
+        switch current.status {
+        case .running:
+            particleTask?.cancel()
+            current.status = .paused
+            particle = current
+        case .paused:
+            current.status = .running
+            particle = current
+            runParticle()
+        case .captured, .escaped:
+            break
+        }
+    }
+
+    /// Ferma e toglie la carica di prova con la sua traccia.
+    func stopParticle() {
+        particleTask?.cancel()
+        particleTask = nil
+        particle = nil
+        launchPreview = nil
+    }
+
+    private func runParticle() {
+        particleTask?.cancel()
+        particleTask = Task { @MainActor in
+            var last = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled, var current = particle, current.status == .running else { return }
+                let now = Date()
+                stepParticle(&current, realSeconds: min(now.timeIntervalSince(last), 0.05))
+                last = now
+                particle = current
+            }
+        }
+    }
+
+    /// Avanza la carica di `realSeconds` secondi di tempo reale: integrazione di Runge-Kutta del 4° ordine con
+    /// sotto-passi che si accorciano vicino alle sorgenti (dove il campo cresce).
+    private func stepParticle(_ p: inout TestParticle, realSeconds: Double) {
+        var remaining = realSeconds * p.timeScale
+        let charge = p.charge, mass = p.mass
+        let damping = p.damping / p.timeScale
+        let axis = p.constrainedAxis
+        let captureRadius = max(0.02 * p.scale, 1e-3)
+        let followsSign = charge >= 0 ? 1.0 : -1.0
+        // Velocità lungo le linee (senza inerzia): mezza lunghezza tipica al secondo di tempo reale.
+        let lineSpeed = 0.5 * p.scale / p.timeScale
+
+        func constrain(_ v: Vec3) -> Vec3 {
+            var result = v
+            if let axis { result[axis] = 0 }
+            return result
+        }
+        func acceleration(_ x: Vec3, _ v: Vec3) -> Vec3 {
+            constrain(field(at: x) * (charge / mass) - v * damping)
+        }
+        func direction(_ x: Vec3) -> Vec3 {
+            let e = constrain(field(at: x))
+            let length = e.length
+            return length > 1e-300 ? e * (followsSign / length) : .zero
+        }
+
+        var substeps = 0
+        while remaining > 1e-15, substeps < 400, p.status == .running {
+            substeps += 1
+            let distance = min(nearestSourceDistance(p.position), 50 * p.scale)
+            var h: Double
+            if p.followsLines {
+                h = min(remaining, 0.02 * min(distance, p.scale) / max(lineSpeed, 1e-300))
+                let k1 = direction(p.position)
+                let k2 = direction(p.position + k1 * (lineSpeed * h / 2))
+                let k3 = direction(p.position + k2 * (lineSpeed * h / 2))
+                let k4 = direction(p.position + k3 * (lineSpeed * h))
+                p.position = p.position + (k1 + k2 * 2 + k3 * 2 + k4) * (lineSpeed * h / 6)
+                p.velocity = k1 * lineSpeed
+            } else {
+                let a = acceleration(p.position, p.velocity).length
+                let speed = max(p.velocity.length, (a * max(distance, 1e-9)).squareRoot(), 1e-12)
+                h = min(remaining, 0.02 * max(distance, 1e-9) / speed)
+                let x = p.position, v = p.velocity
+                let a1 = acceleration(x, v)
+                let x2 = x + v * (h / 2), v2 = v + a1 * (h / 2)
+                let a2 = acceleration(x2, v2)
+                let x3 = x + v2 * (h / 2), v3 = v + a2 * (h / 2)
+                let a3 = acceleration(x3, v3)
+                let x4 = x + v3 * h, v4 = v + a3 * h
+                let a4 = acceleration(x4, v4)
+                p.position = x + (v + v2 * 2 + v3 * 2 + v4) * (h / 6)
+                p.velocity = v + (a1 + a2 * 2 + a3 * 2 + a4) * (h / 6)
+            }
+            remaining -= h
+            p.time += h
+            // Entra in una carica puntiforme: si ferma lì.
+            if let hit = activeSources.first(where: { ($0.position - p.position).length < captureRadius }) {
+                p.position = hit.position
+                p.velocity = .zero
+                p.status = .captured
+            } else if (p.position - p.home).length > 40 * p.scale {
+                p.status = .escaped
+            }
+        }
+        p.field = field(at: p.position)
+        p.trail.append(p.position)
+        if p.trail.count > 3000 { p.trail.removeFirst(p.trail.count - 3000) }
+    }
+}
+
+// MARK: - Percorso della sonda e grafico
+
+/// Cammino lungo il quale si fa passare la sonda: un segmento oppure una circonferenza.
+struct ProbePath: Equatable {
+    enum Kind: String, CaseIterable, Identifiable {
+        case none, segment, circle
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .none: "Nessuno"
+            case .segment: "Segmento"
+            case .circle: "Circonferenza"
+            }
+        }
+    }
+
+    var kind = Kind.none
+    var start = Vec3(x: -6, y: 0, z: 0)
+    var end = Vec3(x: 6, y: 0, z: 0)
+    var center = Vec3.zero
+    var radius = 4.0
+    var plane = ProjectionPlane.xy
+
+    /// Lunghezza del cammino in metri.
+    var length: Double {
+        switch kind {
+        case .none: 0
+        case .segment: (end - start).length
+        case .circle: 2 * Double.pi * abs(radius)
+        }
+    }
+
+    /// Punto del cammino per u da 0 a 1.
+    func point(_ u: Double) -> Vec3 {
+        switch kind {
+        case .none:
+            return start
+        case .segment:
+            return start + (end - start) * u
+        case .circle:
+            var p = center
+            let angle = 2 * Double.pi * u
+            p[plane.horizontal] += abs(radius) * cos(angle)
+            p[plane.vertical] += abs(radius) * sin(angle)
+            return p
+        }
+    }
+}
+
+struct PathSample: Identifiable {
+    let id: Int
+    /// Ascissa curvilinea in metri.
+    let distance: Double
+    let field: Vec3
+}
+
+/// Grandezza riportata nel grafico.
+enum PathQuantity: String, CaseIterable, Identifiable {
+    case magnitude, x, y, z
+
+    var id: Self { self }
+
+    /// Nome della grandezza, con il simbolo del campo corrente (E oppure g).
+    func title(symbol: String) -> String {
+        switch self {
+        case .magnitude: "|\(symbol)|"
+        case .x: "\(symbol)x"
+        case .y: "\(symbol)y"
+        case .z: "\(symbol)z"
+        }
+    }
+
+    func value(of field: Vec3) -> Double {
+        switch self {
+        case .magnitude: field.length
+        case .x: field.x
+        case .y: field.y
+        case .z: field.z
+        }
+    }
+}
+
+extension FieldScene {
+    /// Calcola il campo lungo il cammino scelto (500 punti) per il grafico.
+    func samplePath() {
+        guard probePath.kind != .none, probePath.length > 1e-9 else {
+            pathSamples = []
+            return
+        }
+        let count = 500
+        pathSamples = (0...count).map { index in
+            let u = Double(index) / Double(count)
+            return PathSample(id: index, distance: u * probePath.length, field: field(at: probePath.point(u)))
+        }
+    }
+
+    /// Calcola il grafico e fa percorrere il cammino alla sonda in 6 secondi, mentre un cursore scorre sul grafico.
+    func walkPath() {
+        pathTask?.cancel()
+        samplePath()
+        guard !pathSamples.isEmpty else { return }
+        let path = probePath
+        pathTask = Task { @MainActor in
+            let start = Date()
+            let duration = 6.0
+            while !Task.isCancelled {
+                let raw = min(Date().timeIntervalSince(start) / duration, 1)
+                let u = raw * raw * (3 - 2 * raw)
+                probe = path.point(u)
+                pathProgress = u
+                if raw >= 1 { break }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    func clearPath() {
+        pathTask?.cancel()
+        pathTask = nil
+        pathSamples = []
+        pathProgress = nil
+    }
+}
+
+/// Grafico del campo lungo il cammino della sonda, in basso sopra la scena.
+struct PathPlotPanel: View {
+    @Bindable var scene: FieldScene
+
+    private func plotted(_ sample: PathSample) -> Double {
+        let value = scene.pathQuantity.value(of: sample.field)
+        // In scala logaritmica servono valori positivi.
+        return scene.pathLogScale && scene.pathQuantity == .magnitude ? max(value, 1e-12) : value
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Campo lungo il cammino")
+                    .font(.headline)
+                Picker("Grandezza", selection: $scene.pathQuantity) {
+                    ForEach(PathQuantity.allCases) { Text($0.title(symbol: scene.model.fieldSymbol)).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 190)
+                Toggle("Scala logaritmica", isOn: $scene.pathLogScale)
+                    .disabled(scene.pathQuantity != .magnitude)
+                    .controlSize(.small)
+                Spacer()
+                Button {
+                    scene.clearPath()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.borderless)
+                .help("Chiudi il grafico")
+            }
+            Chart {
+                ForEach(scene.pathSamples) { sample in
+                    LineMark(x: .value("s (m)", sample.distance),
+                             y: .value(scene.pathQuantity.title(symbol: scene.model.fieldSymbol), plotted(sample)))
+                        .foregroundStyle(.blue)
+                }
+                if let progress = scene.pathProgress {
+                    RuleMark(x: .value("s (m)", progress * scene.probePath.length))
+                        .foregroundStyle(.orange)
+                }
+            }
+            .chartXAxisLabel("distanza lungo il cammino (m)")
+            .chartYAxisLabel("\(scene.pathQuantity.title(symbol: scene.model.fieldSymbol)) (\(scene.model.fieldUnit))")
+            .chartYScale(type: scene.pathLogScale && scene.pathQuantity == .magnitude ? .log : .linear)
+            .frame(height: 150)
+        }
+        .padding(10)
+        .frame(maxWidth: 680)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .shadow(radius: 4)
+        .padding(12)
+    }
+}
+
+// MARK: - Pannello della carica di prova
+
+struct ParticleReadout: View {
+    @Bindable var scene: FieldScene
+
+    private func f(_ value: Double) -> String { String(format: "%.4g", value) }
+
+    var body: some View {
+        if let particle = scene.particle {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text(scene.fieldKind == .electric ? "Carica di prova" : "Massa di prova").font(.headline)
+                    Spacer()
+                    Button {
+                        scene.toggleParticlePause()
+                    } label: {
+                        Image(systemName: particle.status == .paused ? "play.fill" : "pause.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(particle.status == .captured || particle.status == .escaped)
+                    .help(particle.status == .paused ? "Riprendi" : "Pausa")
+                    Button {
+                        scene.stopParticle()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(scene.fieldKind == .electric ? "Ferma e toglie la carica con la sua traccia" : "Ferma e toglie la massa con la sua traccia")
+                }
+                switch particle.status {
+                case .running: EmptyView()
+                case .paused: Text("In pausa").foregroundStyle(.secondary)
+                case .captured: Text(scene.fieldKind == .electric ? "Catturata da una carica" : "Catturata da una massa").foregroundStyle(.orange)
+                case .escaped: Text("Allontanata dalla scena").foregroundStyle(.orange)
+                }
+                Text("t = \(f(particle.time)) s")
+                Text("|v| = \(f(particle.velocity.length)) m/s")
+                Text("|\(scene.model.fieldSymbol)| = \(f(particle.field.length)) \(scene.model.fieldUnit)")
+                Text("|F| = \(f(particle.force.length)) N")
+                Text("Ec = \(f(particle.kineticEnergy)) J")
+            }
+            .font(.system(size: 11).monospacedDigit())
+            .padding(8)
+            .frame(width: 190, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .padding(12)
+        }
+    }
+}
+
+// MARK: - Disegno comune a 2D e 3D
+
+/// Disegna i punti del flusso, la carica di prova e il cammino della sonda. La proiezione sullo schermo è
+/// un parametro (2D: sul piano scelto; 3D: prospettica), per avere un solo codice per le due viste.
+struct AnimationDrawing {
+    let scene: FieldScene
+    /// Punto del mondo → punto dello schermo (nil se non visibile).
+    let project: (Vec3) -> CGPoint?
+    /// Lunghezza tipica in metri di un tratto fra due punti che scorrono.
+    let flowSpacing: Double
+
+    // MARK: Flusso
+
+    func drawFlow(data: FlowData, timings: [[Double]], time: Double, in context: inout GraphicsContext) {
+        let trailLength = 4
+        let trailStep = 0.1
+        for (path, tau) in zip(data.paths, timings) {
+            guard let total = tau.last, total > 0, let length = path.distances.last, length > flowSpacing * 0.5 else { continue }
+            let dots = max(1, Int((length / flowSpacing).rounded()))
+            for index in 0..<dots {
+                let base = time + Double(index) * total / Double(dots)
+                for step in 0..<trailLength {
+                    var target = (base - Double(step) * trailStep).truncatingRemainder(dividingBy: total)
+                    if target < 0 { target += total }
+                    guard let position = position(on: path, tau: tau, at: target),
+                          let point = project(position) else { continue }
+                    let alpha = 0.9 * pow(0.55, Double(step))
+                    let radius = 2.6 - 0.45 * Double(step)
+                    context.fill(Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
+                                                        width: radius * 2, height: radius * 2)),
+                                 with: .color(.orange.opacity(alpha)))
+                }
+            }
+        }
+    }
+
+    private func position(on path: FlowData.Path, tau: [Double], at target: Double) -> Vec3? {
+        guard tau.count == path.points.count, tau.count >= 2 else { return nil }
+        // Ricerca binaria dell'intervallo che contiene `target`.
+        var low = 0, high = tau.count - 1
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if tau[mid] <= target { low = mid } else { high = mid }
+        }
+        let span = tau[high] - tau[low]
+        let fraction = span > 1e-300 ? (target - tau[low]) / span : 0
+        return path.points[low] + (path.points[high] - path.points[low]) * fraction
+    }
+
+    // MARK: Carica di prova
+
+    func drawParticle(in context: inout GraphicsContext) {
+        guard let particle = scene.particle else { return }
+        let color: Color = scene.fieldKind == .gravitational ? .orange : particle.charge >= 0 ? .red : .blue
+        // Traccia, che sbiadisce verso il passato.
+        let points = particle.trail.compactMap(project)
+        if points.count >= 2 {
+            let chunks = 6
+            let size = max(points.count / chunks, 1)
+            for chunk in 0..<chunks {
+                let lower = max(chunk * size - 1, 0)
+                let upper = chunk == chunks - 1 ? points.count : min((chunk + 1) * size, points.count)
+                guard upper - lower >= 2 else { continue }
+                var path = Path()
+                path.move(to: points[lower])
+                for point in points[(lower + 1)..<upper] { path.addLine(to: point) }
+                context.stroke(path, with: .color(color.opacity(0.15 + 0.7 * Double(chunk + 1) / Double(chunks))),
+                               style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            }
+        }
+        guard let center = project(particle.position) else { return }
+        // Vettore forza F = qE, di lunghezza fissa sullo schermo.
+        let force = particle.force
+        if force.length > 1e-300, let tip = project(particle.position + force.normalized * (particle.scale * 0.25)) {
+            let dx = tip.x - center.x, dy = tip.y - center.y
+            let norm = hypot(dx, dy)
+            if norm > 1e-6 {
+                let end = CGPoint(x: center.x + dx / norm * 46, y: center.y + dy / norm * 46)
+                drawArrow(from: center, to: end, color: .purple, width: 2.5, in: &context)
+                context.draw(Text("F").font(.system(size: 11, weight: .bold)).foregroundColor(.purple),
+                             at: CGPoint(x: end.x + dx / norm * 9, y: end.y + dy / norm * 9))
+            }
+        }
+        let radius: CGFloat = 7
+        let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        context.fill(Path(ellipseIn: rect), with: .color(color))
+        context.stroke(Path(ellipseIn: rect), with: .color(.white), lineWidth: 1.5)
+        context.draw(Text(scene.fieldKind == .gravitational ? "m" : particle.charge >= 0 ? "+" : "−").font(.system(size: 10, weight: .bold)).foregroundColor(.white),
+                     at: center)
+    }
+
+    /// Anteprima del lancio: freccia dal punto di partenza alla fine del trascinamento.
+    func drawLaunchPreview(in context: inout GraphicsContext) {
+        guard let preview = scene.launchPreview, let a = project(preview.from), let b = project(preview.to) else { return }
+        let color: Color = scene.fieldKind == .gravitational ? .orange : scene.particleCharge >= 0 ? .red : .blue
+        context.fill(Path(ellipseIn: CGRect(x: a.x - 6, y: a.y - 6, width: 12, height: 12)), with: .color(color.opacity(0.6)))
+        drawArrow(from: a, to: b, color: .gray, width: 2, in: &context)
+    }
+
+    private func drawArrow(from a: CGPoint, to b: CGPoint, color: Color, width: CGFloat, in context: inout GraphicsContext) {
+        var shaft = Path()
+        shaft.move(to: a)
+        shaft.addLine(to: b)
+        context.stroke(shaft, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round))
+        let angle = atan2(b.y - a.y, b.x - a.x)
+        var head = Path()
+        head.move(to: b)
+        head.addLine(to: CGPoint(x: b.x - 9 * cos(angle - 0.45), y: b.y - 9 * sin(angle - 0.45)))
+        head.addLine(to: CGPoint(x: b.x - 9 * cos(angle + 0.45), y: b.y - 9 * sin(angle + 0.45)))
+        head.closeSubpath()
+        context.fill(head, with: .color(color))
+    }
+
+    // MARK: Cammino della sonda
+
+    func drawPath(in context: inout GraphicsContext) {
+        let path = scene.probePath
+        guard path.kind != .none, path.length > 1e-9 else { return }
+        let steps = path.kind == .circle ? 120 : 2
+        var shape = Path()
+        var started = false
+        for index in 0...steps {
+            guard let point = project(path.point(Double(index) / Double(steps))) else { started = false; continue }
+            if started { shape.addLine(to: point) } else { shape.move(to: point); started = true }
+        }
+        context.stroke(shape, with: .color(.green.opacity(0.8)),
+                       style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [7, 5]))
+    }
+}

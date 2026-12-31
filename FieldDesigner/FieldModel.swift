@@ -43,9 +43,29 @@ nonisolated protocol FieldModel: Sendable {
 
     /// Vettore campo nel punto `point` dovuto a distribuzioni volumiche di sorgente (densità in unità/m³).
     func field(at point: Vec3, volumeCharges: [VolumeCharge]) -> Vec3
+
+    /// Unità di misura del potenziale (vuota se il campo non ne ha uno).
+    var potentialUnit: String { get }
+
+    /// Simbolo del potenziale, es. "V".
+    var potentialSymbol: String { get }
+
+    /// +1 se le linee di campo escono dalle sorgenti positive, −1 se vi entrano (campo gravitazionale).
+    var sourceSign: Double { get }
+
+    /// Potenziale nel punto `point` dovuto a tutte le sorgenti; nil se il campo non ha un potenziale scalare.
+    func potential(at point: Vec3, sources: [FieldSource], lineCharges: [LineCharge], surfaceCharges: [SurfaceCharge],
+                   volumeCharges: [VolumeCharge]) -> Double?
 }
 
 nonisolated extension FieldModel {
+    var potentialUnit: String { "" }
+    var potentialSymbol: String { "V" }
+    var sourceSign: Double { 1 }
+
+    func potential(at point: Vec3, sources: [FieldSource], lineCharges: [LineCharge], surfaceCharges: [SurfaceCharge],
+                   volumeCharges: [VolumeCharge]) -> Double? { nil }
+
     /// Per i campi che non prevedono distribuzioni lineari il contributo è nullo.
     func field(at point: Vec3, lineCharges: [LineCharge]) -> Vec3 { .zero }
 

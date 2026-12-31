@@ -52,6 +52,26 @@ import AppKit
     return FieldCanvasView(scene: scene).frame(width: 640, height: 480)
 }
 
+#Preview("2D – animazioni: flusso, carica di prova, percorso") {
+    let scene = FieldScene()
+    scene.sources = [FieldSource(position: Vec3(x: -3, y: 0, z: 0), strength: 1e-6),
+                     FieldSource(position: Vec3(x: 3, y: 0, z: 0), strength: -1e-6)]
+    scene.showsFlow = true
+    scene.flowFieldDependent = true
+    scene.probePath.kind = .segment
+    scene.probePath.start = Vec3(x: -8, y: 3, z: 0)
+    scene.probePath.end = Vec3(x: 8, y: 3, z: 0)
+    // Carica di prova ferma (in pausa) con una traccia già percorsa, solo per l'anteprima.
+    var particle = TestParticle(position: Vec3(x: 0.5, y: 2, z: 0), velocity: .zero, charge: 1e-6, mass: 1e-3, damping: 0,
+                                followsLines: true, trail: [], timeScale: 1, scale: 5, constrainedAxis: .z, home: .zero)
+    particle.trail = (0...40).map { Vec3(x: -2 + Double($0) * 0.06, y: 0.6 + 0.04 * Double($0), z: 0) }
+    particle.position = particle.trail.last ?? .zero
+    particle.field = scene.field(at: particle.position)
+    particle.status = .paused
+    scene.particle = particle
+    return FieldCanvasView(scene: scene).frame(width: 640, height: 480)
+}
+
 #Preview("2D – toro pieno con asse z, piano xz") {
     let scene = FieldScene()
     scene.projectionPlane = .xz
@@ -157,6 +177,8 @@ struct FieldCanvasView: View {
     @State private var rightLastPoint = CGPoint.zero
     /// Linee di campo calcolate, riusate finché nulla di rilevante cambia.
     @State private var cache = FieldLineCache()
+    /// Dati del flusso lungo le linee, riusati finché le linee non cambiano.
+    @State private var flowCache = FlowCache()
 
     private let minWorldWidth = 0.2
     private let maxWorldWidth = 2000.0
@@ -173,8 +195,12 @@ struct FieldCanvasView: View {
                                           plane: scene.projectionPlane,
                                           mirrored: scene.isViewMirrored)
             ZStack {
-                Canvas { context, _ in
-                    draw(in: &context, transform: transform)
+                // Con il flusso attivo la scena si ridisegna ~30 volte al secondo; altrimenti resta ferma.
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !scene.showsFlow)) { timeline in
+                    Canvas { context, _ in
+                        draw(in: &context, transform: transform,
+                             time: timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100_000))
+                    }
                 }
                 .contentShape(Rectangle())
                 .gesture(dragGesture(transform: transform))
@@ -255,14 +281,18 @@ struct FieldCanvasView: View {
                      symbol: scene.model.fieldSymbol,
                      unit: scene.model.fieldUnit,
                      plane: transform.plane,
-                     sides: scene.surfaceSides(at: p))
+                     sides: scene.surfaceSides(at: p),
+                     potential: scene.potential(at: p),
+                     potentialUnit: scene.model.potentialUnit,
+                     potentialSymbol: scene.model.potentialSymbol,
+                     potentialIsRelative: scene.hasInfiniteSources)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             .padding(12)
     }
 
     // MARK: - Disegno
 
-    private func draw(in context: inout GraphicsContext, transform: ViewTransform) {
+    private func draw(in context: inout GraphicsContext, transform: ViewTransform, time: Double = 0) {
         let plane = transform.plane
         // Le linee si tracciano anche fuori dalla vista (fino alle sorgenti e oltre),
         // altrimenti con lo zoom si perderebbero quelle che partono da cariche non visibili.
@@ -308,6 +338,14 @@ struct FieldCanvasView: View {
         for line in lines {
             drawLine(line, in: &context, transform: transform)
         }
+        let animation = AnimationDrawing(scene: scene, project: { transform.toScreen($0) },
+                                         flowSpacing: transform.worldWidth / 22)
+        if scene.showsFlow {
+            let flow = flowCache.render(lines: lines, fieldDependent: scene.flowFieldDependent,
+                                        spacing: animation.flowSpacing) { scene.field(at: $0).length }
+            animation.drawFlow(data: flow.0, timings: flow.1, time: time, in: &context)
+        }
+        animation.drawPath(in: &context)
         if let probe = scene.probe, let probeLine = probeLine(through: probe, transform: transform) {
             drawLine(probeLine, in: &context, transform: transform, color: .orange)
         }
@@ -337,6 +375,8 @@ struct FieldCanvasView: View {
         if let probe = scene.probe {
             drawProbe(at: probe, in: &context, transform: transform)
         }
+        animation.drawParticle(in: &context)
+        animation.drawLaunchPreview(in: &context)
     }
 
     /// Distribuzione lineare di carica: rossa se positiva, blu se negativa.
@@ -349,7 +389,7 @@ struct FieldCanvasView: View {
         for p in points.dropFirst() {
             path.addLine(to: transform.toScreen(p))
         }
-        context.stroke(path, with: .color(chargeColor(line.density, enabled: line.isEnabled).opacity(0.85)),
+        context.stroke(path, with: .color(chargeColor(line.density, enabled: line.isEnabled, gravitational: scene.fieldKind == .gravitational).opacity(0.85)),
                        style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round,
                                           dash: dashed ? [8, 6] : []))
     }
@@ -358,7 +398,7 @@ struct FieldCanvasView: View {
     /// (all'altezza della sonda); se la superficie è parallela al piano, se ne mostra il contorno proiettato.
     private func drawSurface(_ surface: SurfaceCharge, in context: inout GraphicsContext, transform: ViewTransform,
                              dashed: Bool = false) {
-        let color: Color = chargeColor(surface.density, enabled: surface.isEnabled)
+        let color: Color = chargeColor(surface.density, enabled: surface.isEnabled, gravitational: scene.fieldKind == .gravitational)
         if surface.shape == .torus {
             // Sezione del toro con il piano di proiezione: curve (anelli, cerchi o curve più complesse).
             var path = Path()
@@ -403,7 +443,7 @@ struct FieldCanvasView: View {
     /// con riempimento trasparente.
     private func drawVolume(_ volume: VolumeCharge, in context: inout GraphicsContext, transform: ViewTransform,
                             dashed: Bool = false) {
-        let color: Color = chargeColor(volume.density, enabled: volume.isEnabled)
+        let color: Color = chargeColor(volume.density, enabled: volume.isEnabled, gravitational: scene.fieldKind == .gravitational)
         let loops = volume.crossSectionLoops(axis: transform.plane.normal, height: scene.probeHeight,
                                              focus: scene.viewCenter, extent: transform.worldWidth * 1.5)
         guard !loops.isEmpty else { return }
@@ -628,10 +668,10 @@ struct FieldCanvasView: View {
         let center = transform.toScreen(source.position)
         let rect = CGRect(x: center.x - sourceRadius, y: center.y - sourceRadius,
                           width: sourceRadius * 2, height: sourceRadius * 2)
-        let color: Color = chargeColor(source.strength, enabled: source.isEnabled)
+        let color: Color = chargeColor(source.strength, enabled: source.isEnabled, gravitational: scene.fieldKind == .gravitational)
         context.fill(Path(ellipseIn: rect), with: .color(color))
         context.stroke(Path(ellipseIn: rect), with: .color(.white), lineWidth: 1.5)
-        let symbol = Text(source.strength >= 0 ? "+" : "−")
+        let symbol = Text(scene.fieldKind == .gravitational ? "m" : source.strength >= 0 ? "+" : "−")
             .font(.system(size: 14, weight: .bold))
             .foregroundStyle(.white)
         context.draw(symbol, at: center)
@@ -711,6 +751,9 @@ struct FieldCanvasView: View {
                     case .ball, .box, .torusVolume:
                         scene.draftVolume = draftVolume(from: value.startLocation, to: value.location,
                                                         transform: transform)
+                    case .testCharge:
+                        scene.launchPreview = (transform.toWorld(value.startLocation, normalValue: scene.probeHeight),
+                                               transform.toWorld(value.location, normalValue: scene.probeHeight))
                     }
                 }
             }
@@ -721,6 +764,7 @@ struct FieldCanvasView: View {
                     scene.draft = nil
                     scene.draftSurface = nil
                     scene.draftVolume = nil
+                    scene.launchPreview = nil
                 }
                 guard draggedID == nil else { return }
                 switch scene.tool {
@@ -741,6 +785,11 @@ struct FieldCanvasView: View {
                     if let volume = draftVolume(from: value.startLocation, to: value.location, transform: transform) {
                         scene.volumeCharges.append(volume)
                     }
+                case .testCharge:
+                    // La carica parte dal punto del click, con la velocità data dal trascinamento.
+                    let start = transform.toWorld(value.startLocation, normalValue: scene.probeHeight)
+                    let end = transform.toWorld(value.location, normalValue: scene.probeHeight)
+                    scene.launchParticle(at: start, drag: end - start)
                 }
             }
     }

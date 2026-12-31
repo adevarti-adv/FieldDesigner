@@ -15,12 +15,18 @@ struct ProbeReadout: View {
     let plane: ProjectionPlane?
     /// Campo sui due lati, se il punto sta su una superficie carica (dove il campo non è continuo).
     var sides: FieldScene.SurfaceSides?
+    /// Potenziale nel punto (V); nil se non disponibile.
+    var potential: Double?
+    var potentialUnit: String = "V"
+    var potentialSymbol: String = "V"
+    /// Il potenziale è definito a meno di una costante (sorgenti infinite).
+    var potentialIsRelative = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("(x, y, z) = (\(f(point.x)), \(f(point.y)), \(f(point.z))) m")
             if let sides {
-                Text("Su una superficie carica (\(sides.title)): il campo ha un salto")
+                Text("Su una distribuzione superficiale (\(sides.title)): il campo ha un salto")
                     .foregroundStyle(.secondary)
                 sideLines(sides.positiveLabel, sides.positive)
                 sideLines(sides.negativeLabel, sides.negative)
@@ -33,6 +39,10 @@ struct ProbeReadout: View {
                 // Angolo del campo proiettato nel piano, dall'asse orizzontale verso il verticale.
                 let angle = atan2(field[plane.vertical], field[plane.horizontal]) * 180 / .pi
                 Text("Direzione nel piano \(plane.title): \(f(angle))°")
+            }
+            if let potential {
+                Text("\(potentialSymbol) = \(f(potential)) \(potentialUnit)\(potentialIsRelative ? "  (relativo)" : "")")
+                    .fontWeight(.semibold)
             }
         }
         .font(.system(size: 11).monospacedDigit())

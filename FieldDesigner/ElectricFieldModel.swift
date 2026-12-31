@@ -5,23 +5,49 @@
 
 import Foundation
 
-/// Campo elettrostatico di cariche puntiformi in unità SI:
-/// cariche in coulomb (C), distanze in metri (m), campo in N/C.
-/// Legge di Coulomb: E = Σ k · q · r / |r|³, con k = 1/(4π ε₀).
+/// Tipo di campo di forze centrali con legge dell'inverso del quadrato.
+nonisolated enum FieldKind: String, Codable, CaseIterable, Identifiable {
+    case electric, gravitational
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .electric: "Elettrico"
+        case .gravitational: "Gravitazionale"
+        }
+    }
+}
+
+/// Campo elettrostatico (o gravitazionale) di sorgenti puntiformi e distribuzioni, in unità SI.
+/// Elettrico: cariche in coulomb (C), campo in N/C. Legge di Coulomb: E = Σ k · q · r / |r|³, con k = 1/(4π ε₀).
+/// Gravitazionale: masse in kg, campo g in N/kg; ha la stessa forma con k → −G (le masse attraggono sempre).
+/// Il potenziale è V = Σ k · q / r (elettrico, in V) oppure Φ = −G · Σ m / r (gravitazionale, in J/kg).
 ///
-/// Nota per le estensioni: il campo gravitazionale ha la stessa forma con
-/// k → −G e le masse al posto delle cariche (le masse attraggono sempre),
-/// mentre quello magnetico di fili ortogonali al piano è
+/// Nota per le estensioni: il campo magnetico di fili ortogonali al piano è
 /// B = Σ μ₀ I / (2π |r|²) · (ẑ × r).
 nonisolated struct ElectricFieldModel: FieldModel {
     /// Costante di Coulomb in N·m²/C².
     static let coulombConstant = 8.9875517923e9
+    /// Costante di gravitazione universale in N·m²/kg².
+    static let gravitationalConstant = 6.67430e-11
 
-    let name = "Campo elettrico"
-    let sourceName = "Carica"
-    let sourceUnit = "C"
-    let fieldSymbol = "E"
-    let fieldUnit = "N/C"
+    let kind: FieldKind
+
+    init(kind: FieldKind = .electric) { self.kind = kind }
+
+    /// Costante moltiplicativa della legge: k per il campo elettrico, −G per quello gravitazionale.
+    var constant: Double { kind == .electric ? Self.coulombConstant : -Self.gravitationalConstant }
+
+    var name: String { kind == .electric ? "Campo elettrico" : "Campo gravitazionale" }
+    var sourceName: String { kind == .electric ? "Carica" : "Massa" }
+    var sourceUnit: String { kind == .electric ? "C" : "kg" }
+    var fieldSymbol: String { kind == .electric ? "E" : "g" }
+    var fieldUnit: String { kind == .electric ? "N/C" : "N/kg" }
+    var potentialUnit: String { kind == .electric ? "V" : "J/kg" }
+    var potentialSymbol: String { kind == .electric ? "V" : "Φ" }
+    /// Le linee escono dalle sorgenti positive nel campo elettrico; in quello gravitazionale vi entrano.
+    var sourceSign: Double { kind == .electric ? 1 : -1 }
 
     func field(at point: Vec3, sources: [FieldSource]) -> Vec3 {
         var total = Vec3.zero
@@ -30,7 +56,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
             let r2 = r.lengthSquared
             guard r2 > 1e-12 else { continue }
             let r3 = r2 * r2.squareRoot()
-            total = total + r * (Self.coulombConstant * source.strength / r3)
+            total = total + r * (constant * source.strength / r3)
         }
         return total
     }
@@ -61,7 +87,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
 
     /// Campo di una singola distribuzione volumica (esatto: Gauss per sfera, cilindro e lastra; formula chiusa per il parallelepipedo).
     private func field(at p: Vec3, of volume: VolumeCharge) -> Vec3 {
-        let k = Self.coulombConstant * volume.density
+        let k = constant * volume.density
         let n = volume.unitNormal
         let q = p - volume.center
         switch volume.shape {
@@ -98,7 +124,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
             let ez = Self.boxComponent(z, x, y, hz, hx, hy)
             return (u * ex + v * ey + n * ez) * k
         case .torus:
-            return Self.torusVolumeField(major: volume.majorRadius, minor: volume.tubeRadius, q: q, n: n) * k
+            return Self.torusVolumeIntegrals(major: volume.majorRadius, minor: volume.tubeRadius, q: q, n: n).field * k
         }
     }
 
@@ -108,14 +134,14 @@ nonisolated struct ElectricFieldModel: FieldModel {
     /// - lontano (d > 2,5 r dal centro del tubo): coordinate polari attorno al centro del tubo;
     /// - vicino: coordinate polari attorno al punto di osservazione P, in cui l'elemento di area t dt dψ compensa
     ///   la singolarità 1/t del campo di un anello vicino, e l'integrando è regolare anche con P dentro il tubo.
-    private static func torusVolumeField(major: Double, minor: Double, q: Vec3, n: Vec3) -> Vec3 {
-        guard major > 1e-12, minor > 1e-12 else { return .zero }
+    private static func torusVolumeIntegrals(major: Double, minor: Double, q: Vec3, n: Vec3) -> (field: Vec3, potential: Double) {
+        guard major > 1e-12, minor > 1e-12 else { return (.zero, 0) }
         let z = q.dot(n)
         let inPlane = q - n * z
         let rho = inPlane.length
         let toCenterX = major - rho, toCenterY = -z
         let d = (toCenterX * toCenterX + toCenterY * toCenterY).squareRoot()
-        var eRho = 0.0, eZ = 0.0
+        var eRho = 0.0, eZ = 0.0, potential = 0.0
 
         if d > 2.5 * minor {
             let azimuths = 12
@@ -127,6 +153,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
                     let w = weight * (minor / 2) * s * (2 * Double.pi / Double(azimuths))
                     eRho += w * ring.rho
                     eZ += w * ring.z
+                    potential += w * ring.potential
                 }
             }
         } else {
@@ -148,6 +175,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
                         let w = angular * weight * half * t
                         eRho += w * ring.rho
                         eZ += w * ring.z
+                    potential += w * ring.potential
                     }
                 }
             }
@@ -193,7 +221,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
             }
         }
         let radial = rho > 1e-9 * major ? inPlane / rho * eRho : Vec3.zero
-        return radial + n * eZ
+        return (radial + n * eZ, potential)
     }
 
     /// Componente lungo il primo asse di ∫ (p − p′)/|p − p′|³ dV′ su un parallelepipedo [−hx,hx]×[−hy,hy]×[−hz,hz]:
@@ -228,7 +256,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
 
     /// Campo di una singola distribuzione superficiale.
     private func field(at p: Vec3, of surface: SurfaceCharge) -> Vec3 {
-        let k = Self.coulombConstant * surface.density
+        let k = constant * surface.density
         let n = surface.unitNormal
         let q = p - surface.center
         let z = q.dot(n)
@@ -307,7 +335,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
             }
             return (inPlane / rho) * (k * eRho) + n * (k * eZ)
         case .torus:
-            return Self.torusShellField(major: surface.majorRadius, minor: surface.tubeRadius, q: q, n: n) * k
+            return Self.torusShellIntegrals(major: surface.majorRadius, minor: surface.tubeRadius, q: q, n: n).field * k
         }
     }
 
@@ -315,8 +343,8 @@ nonisolated struct ElectricFieldModel: FieldModel {
     /// R + r cos φ e quota r sin φ, ciascuno con densità lineare σ r dφ e campo in forma chiusa (integrali ellittici):
     /// si integra su φ con Gauss-Legendre su intervalli che si infittiscono attorno all'angolo φ₀ del punto del tubo
     /// più vicino al punto di osservazione, dove l'integrando ha una singolarità logaritmica.
-    private static func torusShellField(major: Double, minor: Double, q: Vec3, n: Vec3) -> Vec3 {
-        guard major > 1e-12, minor > 1e-12 else { return .zero }
+    private static func torusShellIntegrals(major: Double, minor: Double, q: Vec3, n: Vec3) -> (field: Vec3, potential: Double) {
+        guard major > 1e-12, minor > 1e-12 else { return (.zero, 0) }
         let z = q.dot(n)
         let inPlane = q - n * z
         let rho = inPlane.length
@@ -334,7 +362,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
             delta *= 3
         }
         edges.sort()
-        var eRho = 0.0, eZ = 0.0
+        var eRho = 0.0, eZ = 0.0, potential = 0.0
         for index in 0..<(edges.count - 1) {
             let lower = edges[index], upper = edges[index + 1]
             guard upper - lower > 1e-14 else { continue }
@@ -346,10 +374,11 @@ nonisolated struct ElectricFieldModel: FieldModel {
                 let ring = ringField(radius: ringRadius, rho: rho, z: z - minor * sin(phi))
                 eRho += weight * half * minor * ring.rho
                 eZ += weight * half * minor * ring.z
+                potential += weight * half * minor * ring.potential
             }
         }
         let radial = rho > 1e-9 * major ? inPlane / rho * eRho : Vec3.zero
-        return radial + n * eZ
+        return (radial + n * eZ, potential)
     }
 
     /// Nodi e pesi di Gauss-Legendre a 4 punti su [−1, 1] (nodi ±).
@@ -363,17 +392,18 @@ nonisolated struct ElectricFieldModel: FieldModel {
     /// di un anello di raggio `radius` nel punto a distanza `rho` dall'asse e quota `z`:
     /// E_z = a z · 4E/(α²β),  E_ρ = a/(2ρ) · [4K/β + (ρ² − a² − z²) · 4E/(α²β)],
     /// con α² = (a − ρ)² + z², β² = (a + ρ)² + z².
-    private static func ringField(radius a: Double, rho: Double, z: Double) -> (rho: Double, z: Double) {
+    private static func ringField(radius a: Double, rho: Double, z: Double) -> (rho: Double, z: Double, potential: Double) {
         let alpha2 = (a - rho) * (a - rho) + z * z
         let beta2 = (a + rho) * (a + rho) + z * z
-        guard alpha2 > 1e-300, beta2 > 0 else { return (0, 0) }
+        guard alpha2 > 1e-300, beta2 > 0 else { return (0, 0, 0) }
         let beta = beta2.squareRoot()
         let (bigK, bigE) = completeElliptic(complementaryModulus: (alpha2 / beta2).squareRoot())
         let i1 = 4 * bigE / (alpha2 * beta)
         let i2 = 4 * bigK / beta
         let ez = a * z * i1
         let er = rho > 1e-300 ? a / (2 * rho) * (i2 + (rho * rho - a * a - z * z) * i1) : 0
-        return (er, ez)
+        // Potenziale per densità lineare unitaria: V = 4 a K(m) / β, con m = 1 − α²/β² (sull'asse: 2πa / √(a² + z²)).
+        return (er, ez, 4 * a * bigK / beta)
     }
 
     /// Integrali ellittici completi K(k) ed E(k) dal modulo complementare k' = √(1 − k²), con la media
@@ -396,9 +426,192 @@ nonisolated struct ElectricFieldModel: FieldModel {
         return (bigK, bigK * (1 - sum))
     }
 
+    // MARK: - Potenziale elettrostatico
+
+    /// Potenziale (V) nel punto `p` di tutte le sorgenti. Le distribuzioni finite hanno potenziale nullo all'infinito.
+    /// Quelle infinite (filo, piano, cilindro, lastra) non possono: per loro il potenziale è definito a meno di una
+    /// costante, e si pone V = 0 a 1 m dal filo o dall'asse del cilindro e sul piano (o sul piano medio della lastra).
+    func potential(at p: Vec3, sources: [FieldSource], lineCharges: [LineCharge], surfaceCharges: [SurfaceCharge],
+                   volumeCharges: [VolumeCharge]) -> Double? {
+        var total = 0.0
+        for source in sources {
+            let r = (p - source.position).length
+            if r > 1e-9 { total += constant * source.strength / r }
+        }
+        for line in lineCharges where line.density != 0 { total += potential(at: p, of: line) }
+        for surface in surfaceCharges where surface.density != 0 { total += potential(at: p, of: surface) }
+        for volume in volumeCharges where volume.density != 0 { total += potential(at: p, of: volume) }
+        return total
+    }
+
+    private func potential(at p: Vec3, of line: LineCharge) -> Double {
+        let k = constant * line.density
+        switch line.shape {
+        case .segment:
+            // V = kλ [ln(L − s + r₁) − ln(−s + r₀)], con la forma stabile per gli argomenti negativi.
+            let length = line.length
+            guard length > 1e-12 else { return 0 }
+            let t = line.unitDirection
+            let r = p - line.start
+            let s = r.dot(t)
+            let perpendicular2 = max((r - t * s).lengthSquared, 1e-24)
+            let r0 = (perpendicular2 + s * s).squareRoot()
+            let r1 = (perpendicular2 + (length - s) * (length - s)).squareRoot()
+            func logSum(_ u: Double, _ radius: Double) -> Double {
+                u < 0 ? log(perpendicular2 / (radius - u)) : log(u + radius)
+            }
+            return k * (logSum(length - s, r1) - logSum(-s, r0))
+        case .infiniteLine:
+            let t = line.unitDirection
+            let r = p - line.start
+            let distance = (r - t * r.dot(t)).length
+            return -2 * k * log(max(distance, 1e-9))
+        case .ring:
+            let radius = abs(line.radius)
+            guard radius > 1e-12 else { return 0 }
+            let n = line.unitDirection
+            let q = p - line.start
+            let z = q.dot(n)
+            let rho = (q - n * z).length
+            return k * Self.ringField(radius: radius, rho: rho, z: z).potential
+        }
+    }
+
+    private func potential(at p: Vec3, of surface: SurfaceCharge) -> Double {
+        let k = constant * surface.density
+        let n = surface.unitNormal
+        let q = p - surface.center
+        let z = q.dot(n)
+        switch surface.shape {
+        case .plane:
+            return -2 * Double.pi * k * abs(z)
+        case .sphere:
+            let radius = abs(surface.radius)
+            let charge = 4 * Double.pi * radius * radius
+            let distance = q.length
+            return k * charge / max(distance, radius)
+        case .rectangle:
+            let (u, v) = surface.inPlaneBasis
+            let x = q.dot(u), y = q.dot(v)
+            let a = abs(surface.width) / 2, b = abs(surface.height) / 2
+            guard a > 1e-12, b > 1e-12 else { return 0 }
+            let xi = [-a - x, a - x], eta = [-b - y, b - y]
+            // ∬ dξ dη / r = G(ξ₂,η₂) − G(ξ₁,η₂) − G(ξ₂,η₁) + G(ξ₁,η₁).
+            return k * (Self.rectanglePrimitive(xi[1], eta[1], z) - Self.rectanglePrimitive(xi[0], eta[1], z)
+                        - Self.rectanglePrimitive(xi[1], eta[0], z) + Self.rectanglePrimitive(xi[0], eta[0], z))
+        case .disc:
+            let radius = abs(surface.radius)
+            guard radius > 1e-12 else { return 0 }
+            let inPlane = q - n * z
+            let rho = inPlane.length
+            if rho < 1e-9 * radius {
+                // Sull'asse: V = 2πkσ (√(z² + R²) − |z|).
+                return 2 * Double.pi * k * ((z * z + radius * radius).squareRoot() - abs(z))
+            }
+            // Somma di anelli concentrici (quadratura con intervalli che si infittiscono attorno a a = ρ,
+            // dove l'integrando ha una singolarità logaritmica).
+            let scale = max(abs(z), 2e-3 * radius)
+            var edges: Set<Double> = [0, radius]
+            if rho < radius { edges.insert(rho) }
+            var delta = scale / 2
+            while delta < 2 * radius {
+                for edge in [rho - delta, rho + delta] where edge > 0 && edge < radius { edges.insert(edge) }
+                delta *= 3
+            }
+            let sorted = edges.sorted()
+            var sum = 0.0
+            for (lower, upper) in zip(sorted, sorted.dropFirst()) {
+                let half = (upper - lower) / 2, mid = (upper + lower) / 2
+                for (node, weight) in Self.gaussLegendre {
+                    sum += weight * half * Self.ringField(radius: mid + half * node, rho: rho, z: z).potential
+                }
+            }
+            return k * sum
+        case .torus:
+            return Self.torusShellIntegrals(major: surface.majorRadius, minor: surface.tubeRadius, q: q, n: n).potential * k
+        }
+    }
+
+    private func potential(at p: Vec3, of volume: VolumeCharge) -> Double {
+        let k = constant * volume.density
+        let n = volume.unitNormal
+        let q = p - volume.center
+        switch volume.shape {
+        case .ball:
+            let radius = abs(volume.radius)
+            let r2 = q.lengthSquared
+            if r2 >= radius * radius {
+                return k * (4 / 3 * Double.pi * radius * radius * radius) / max(r2.squareRoot(), 1e-12)
+            }
+            return k * 2 * Double.pi / 3 * (3 * radius * radius - r2)
+        case .cylinder:
+            let radius = abs(volume.radius)
+            let d = (q - n * q.dot(n)).length
+            let atSurface = -2 * k * Double.pi * radius * radius * log(radius)
+            if d >= radius { return -2 * k * Double.pi * radius * radius * log(max(d, 1e-9)) }
+            return atSurface - Double.pi * k * (d * d - radius * radius)
+        case .slab:
+            let half = abs(volume.depth) / 2
+            let z = abs(q.dot(n))
+            return z <= half ? -2 * Double.pi * k * z * z : -2 * Double.pi * k * half * (2 * z - half)
+        case .box:
+            let (u, v) = volume.inPlaneBasis
+            let x = q.dot(u), y = q.dot(v), z = q.dot(n)
+            let hx = abs(volume.width) / 2, hy = abs(volume.height) / 2, hz = abs(volume.depth) / 2
+            // ∭ dV′ / r = Σ ± F(ξ, η, ζ) sui vertici, con ξ = x′ − x ecc. e segno + per i limiti superiori pari.
+            let xi = [-hx - x, hx - x], eta = [-hy - y, hy - y], zeta = [-hz - z, hz - z]
+            var sum = 0.0
+            for i in 0..<2 {
+                for j in 0..<2 {
+                    for l in 0..<2 {
+                        let sign: Double = (i + j + l) % 2 == 1 ? 1 : -1
+                        sum += sign * Self.boxPotentialPrimitive(xi[i], eta[j], zeta[l])
+                    }
+                }
+            }
+            return k * sum
+        case .torus:
+            return Self.torusVolumeIntegrals(major: volume.majorRadius, minor: volume.tubeRadius, q: q, n: n).potential * k
+        }
+    }
+
+    /// Primitiva di 1/√(ξ² + η² + z²) rispetto a ξ e η:
+    /// G = ξ asinh(η/√(ξ²+z²)) + η asinh(ξ/√(η²+z²)) − |z| atan(ξη/(|z| r)).
+    private static func rectanglePrimitive(_ xi: Double, _ eta: Double, _ z: Double) -> Double {
+        let absZ = abs(z)
+        let r = (xi * xi + eta * eta + z * z).squareRoot()
+        guard r > 0 else { return 0 }
+        var value = 0.0
+        let b1 = (xi * xi + z * z).squareRoot()
+        if xi != 0, b1 > 0 { value += xi * asinh(eta / b1) }
+        let b2 = (eta * eta + z * z).squareRoot()
+        if eta != 0, b2 > 0 { value += eta * asinh(xi / b2) }
+        if absZ > 1e-12 { value -= absZ * atan(xi * eta / (absZ * r)) }
+        return value
+    }
+
+    /// Primitiva di 1/r rispetto a x, y e z:
+    /// F = xy ln(z+r) + yz ln(x+r) + zx ln(y+r) − x²/2 atan(yz/(xr)) − y²/2 atan(zx/(yr)) − z²/2 atan(xy/(zr)).
+    private static func boxPotentialPrimitive(_ x: Double, _ y: Double, _ z: Double) -> Double {
+        let r = (x * x + y * y + z * z).squareRoot()
+        guard r > 0 else { return 0 }
+        // ln(s + r), con la forma stabile per s < 0 (s + r = (r² − s²)/(r − s)).
+        func logSum(_ s: Double, _ others2: Double) -> Double {
+            s < 0 ? log(max(others2, 1e-300) / (r - s)) : log(s + r)
+        }
+        var value = 0.0
+        if x != 0, y != 0 { value += x * y * logSum(z, x * x + y * y) }
+        if y != 0, z != 0 { value += y * z * logSum(x, y * y + z * z) }
+        if z != 0, x != 0 { value += z * x * logSum(y, z * z + x * x) }
+        if x != 0 { value -= x * x / 2 * atan(y * z / (x * r)) }
+        if y != 0 { value -= y * y / 2 * atan(z * x / (y * r)) }
+        if z != 0 { value -= z * z / 2 * atan(x * y / (z * r)) }
+        return value
+    }
+
     /// Campo di una singola distribuzione lineare.
     private func field(at p: Vec3, of line: LineCharge) -> Vec3 {
-        let k = Self.coulombConstant * line.density
+        let k = constant * line.density
         switch line.shape {
         case .segment:
             // Segmento di lunghezza L: s = coordinata lungo il segmento, ρ = distanza dalla retta.
@@ -449,7 +662,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
     /// Campo di un anello come somma di N elementi (regola dei trapezi; N cresce avvicinandosi all'anello).
     /// Non è usata dal calcolo, ma resta come riferimento indipendente per verificare la formula chiusa.
     fileprivate func ringFieldNumeric(at p: Vec3, of line: LineCharge) -> Vec3 {
-        let k = Self.coulombConstant * line.density
+        let k = constant * line.density
         let radius = abs(line.radius)
         let n = line.unitDirection
         let nearest = max(line.distance(to: p), 1e-9)

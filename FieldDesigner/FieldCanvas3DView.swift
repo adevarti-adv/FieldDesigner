@@ -72,6 +72,33 @@ import AppKit
         .frame(width: 640, height: 480)
 }
 
+#Preview("3D – quattro cariche viste da +z") {
+    let scene = FieldScene()
+    scene.viewMode = .spatial
+    scene.sources = [(-4.0, 4.0), (4.0, 4.0), (4.0, -4.0), (-4.0, -4.0)].map {
+        FieldSource(position: Vec3(x: $0.0, y: $0.1, z: 0), strength: 1e-6)
+    }
+    scene.cameraYaw = CubeFace.positiveZ.cameraAngles.yaw
+    scene.cameraPitch = CubeFace.positiveZ.cameraAngles.pitch
+    scene.cameraDistance = 20
+    return FieldCanvas3DView(scene: scene)
+        .frame(width: 640, height: 480)
+}
+
+#Preview("3D – quattro cariche da +z, solo linee del piano") {
+    let scene = FieldScene()
+    scene.viewMode = .spatial
+    scene.sources = [(-4.0, 4.0), (4.0, 4.0), (4.0, -4.0), (-4.0, -4.0)].map {
+        FieldSource(position: Vec3(x: $0.0, y: $0.1, z: 0), strength: 1e-6)
+    }
+    scene.cameraYaw = CubeFace.positiveZ.cameraAngles.yaw
+    scene.cameraPitch = CubeFace.positiveZ.cameraAngles.pitch
+    scene.cameraDistance = 20
+    scene.showsPlaneLinesOnly = true
+    return FieldCanvas3DView(scene: scene)
+        .frame(width: 640, height: 480)
+}
+
 #Preview("3D – zoom massimo (0,05 m) sulla carica positiva") {
     let scene = FieldScene()
     scene.viewMode = .spatial
@@ -109,6 +136,8 @@ struct FieldCanvas3DView: View {
     }
 
     @State private var dragMode: DragMode?
+    /// Animazione in corso verso una vista standard (si interrompe se l'utente prende la camera).
+    @State private var viewAnimation: Task<Void, Never>?
     @State private var lastDragPoint = CGPoint.zero
     @State private var rightLastPoint = CGPoint.zero
     /// Differenza fra la quota della sonda e quella del punto afferrato: la sonda non salta sotto il puntatore.
@@ -119,6 +148,8 @@ struct FieldCanvas3DView: View {
     private let probeGrabRadius: CGFloat = 14
     /// Linee di campo calcolate, riusate mentre si ruota la camera.
     @State private var cache = FieldLineCache()
+    /// Dati del flusso lungo le linee, riusati finché le linee non cambiano.
+    @State private var flowCache = FlowCache()
 
     private let minDistance = 0.05
     private let maxDistance = 1000.0
@@ -137,8 +168,12 @@ struct FieldCanvas3DView: View {
                                   distance: scene.cameraDistance,
                                   target: scene.cameraTarget)
             ZStack {
-                Canvas { context, _ in
-                    draw(in: &context, camera: camera)
+                // Con il flusso attivo la scena si ridisegna ~30 volte al secondo; altrimenti resta ferma.
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !scene.showsFlow)) { timeline in
+                    Canvas { context, _ in
+                        draw(in: &context, camera: camera,
+                             time: timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100_000))
+                    }
                 }
                 .contentShape(Rectangle())
                 .gesture(dragGesture(camera: camera))
@@ -150,6 +185,17 @@ struct FieldCanvas3DView: View {
                 })
                 .allowsHitTesting(false)
 
+                // Cubo di orientamento in alto a sinistra: un clic su una faccia gira la camera su quella direzione.
+                ViewCubeView(yaw: scene.cameraYaw, pitch: scene.cameraPitch, onSelect: { face in
+                    showView(from: face)
+                }, onDrag: { delta in
+                    viewAnimation?.cancel()
+                    scene.cameraYaw -= Double(delta.width) * orbitSpeed
+                    scene.cameraPitch = min(max(scene.cameraPitch + Double(delta.height) * orbitSpeed, -1.45), 1.45)
+                })
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(8)
+
                 // Il pannello sta fisso in un angolo: in 3D appoggiato al punto coprirebbe la scena.
                 if let probe = scene.probe {
                     ProbeReadout(point: probe,
@@ -157,7 +203,11 @@ struct FieldCanvas3DView: View {
                                  symbol: scene.model.fieldSymbol,
                                  unit: scene.model.fieldUnit,
                                  plane: nil,
-                                 sides: scene.surfaceSides(at: probe))
+                                 sides: scene.surfaceSides(at: probe),
+                                 potential: scene.potential(at: probe),
+                                 potentialUnit: scene.model.potentialUnit,
+                     potentialSymbol: scene.model.potentialSymbol,
+                                 potentialIsRelative: scene.hasInfiniteSources)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .padding(12)
                 }
@@ -167,12 +217,36 @@ struct FieldCanvas3DView: View {
         .clipped()
     }
 
+    // MARK: - Vista da una direzione
+
+    /// Porta la camera a guardare dalla direzione `face` verso il punto osservato, con una breve animazione
+    /// (distanza e punto osservato restano quelli correnti).
+    private func showView(from face: CubeFace) {
+        viewAnimation?.cancel()
+        let start = (yaw: scene.cameraYaw, pitch: scene.cameraPitch)
+        let goal = face.cameraAngles
+        // Si gira lungo l'arco più breve: l'angolo di arrivo è quello equivalente più vicino a quello attuale.
+        let deltaYaw = atan2(sin(goal.yaw - start.yaw), cos(goal.yaw - start.yaw))
+        let steps = 20
+        viewAnimation = Task { @MainActor in
+            for step in 1...steps {
+                try? await Task.sleep(for: .milliseconds(16))
+                if Task.isCancelled { return }
+                let t = Double(step) / Double(steps)
+                let eased = t * t * (3 - 2 * t)
+                scene.cameraYaw = start.yaw + deltaYaw * eased
+                scene.cameraPitch = start.pitch + (goal.pitch - start.pitch) * eased
+            }
+        }
+    }
+
     // MARK: - Interazione
 
     private func dragGesture(camera: Camera3D) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if dragMode == nil {
+                    viewAnimation?.cancel()
                     lastDragPoint = value.startLocation
                     if let id = nearestSource(to: value.startLocation, camera: camera) {
                         dragMode = .source(id, vertical: NSEvent.modifierFlags.contains(.shift))
@@ -208,6 +282,9 @@ struct FieldCanvas3DView: View {
                         scene.draftSurface = draftSurface(from: value.startLocation, to: value.location, camera: camera)
                     } else if scene.tool.isVolumeTool {
                         scene.draftVolume = draftVolume(from: value.startLocation, to: value.location, camera: camera)
+                    } else if scene.tool == .testCharge, let a = exactGroundPoint(value.startLocation, camera: camera),
+                              let b = exactGroundPoint(value.location, camera: camera) {
+                        scene.launchPreview = (a, b)
                     }
                 case .source(let id, let vertical):
                     moveSource(id, vertical: vertical, to: value.location, camera: camera)
@@ -245,8 +322,15 @@ struct FieldCanvas3DView: View {
                 scene.draft = nil
                 scene.draftSurface = nil
                 scene.draftVolume = nil
+                scene.launchPreview = nil
                 dragMode = nil
             }
+    }
+
+    /// Come `groundPoint`, ma senza aggancio alla griglia (per il lancio della carica di prova).
+    private func exactGroundPoint(_ location: CGPoint, camera: Camera3D) -> Vec3? {
+        camera.intersect(through: location, planePoint: Vec3(x: 0, y: 0, z: scene.probeHeight),
+                         normal: Vec3(x: 0, y: 0, z: 1))
     }
 
     /// Passo di aggancio in metri (nil = disattivato); in automatico è quello della griglia a terra disegnata.
@@ -305,6 +389,11 @@ struct FieldCanvas3DView: View {
         case .ball, .box, .torusVolume:
             if let volume = draftVolume(from: start, to: end, camera: camera) {
                 scene.volumeCharges.append(volume)
+            }
+        case .testCharge:
+            // Parte dal punto del click, con la velocità data dal trascinamento (nel piano orizzontale).
+            if let a = exactGroundPoint(start, camera: camera), let b = exactGroundPoint(end, camera: camera) {
+                scene.launchParticle(at: a, drag: b - a)
             }
         }
     }
@@ -420,32 +509,58 @@ struct FieldCanvas3DView: View {
 
     // MARK: - Disegno
 
-    private func draw(in context: inout GraphicsContext, camera: Camera3D) {
+    private func draw(in context: inout GraphicsContext, camera: Camera3D, time: Double = 0) {
         guard camera.focal > 0 else { return }
         drawGroundGrid(in: &context, camera: camera)
 
         let bounds = scene.spatialBounds
         let lengthScale = bounds.max.x - bounds.min.x
+        // Solo le linee del piano della sonda: si usa il tracciamento piano (quello della vista 2D xy) a quota z della sonda.
+        let planeOnly = scene.showsPlaneLinesOnly
+        let planeHeight = scene.probeHeight
+        var traceBounds = bounds
+        if planeOnly {
+            // La coordinata normale al piano non limita il tracciamento (come nella vista 2D).
+            traceBounds.min.z = -1e9
+            traceBounds.max.z = 1e9
+        }
         let key = FieldLineCache.Key(sources: scene.activeSources,
                                      lineCharges: scene.activeLineCharges,
                                      surfaceCharges: scene.activeSurfaceCharges, volumeCharges: scene.activeVolumeCharges,
-                                     sliceHeight: 0,
+                                     sliceHeight: planeOnly ? planeHeight : 0,
                                      modelName: scene.model.name,
                                      linesForLargestSource: scene.linesForLargestSource,
-                                     planeNormal: nil,
+                                     planeNormal: planeOnly ? .z : nil,
                                      lengthScale: lengthScale,
-                                     bounds: bounds)
+                                     bounds: traceBounds)
         let lines = cache.lines(for: key) {
             var tracer = FieldLineTracer(model: scene.model, sources: scene.activeSources,
                                          lineCharges: scene.activeLineCharges,
-                                         surfaceCharges: scene.activeSurfaceCharges, volumeCharges: scene.activeVolumeCharges, bounds: bounds)
+                                         surfaceCharges: scene.activeSurfaceCharges, volumeCharges: scene.activeVolumeCharges,
+                                         bounds: traceBounds)
             tracer.lengthScale = lengthScale
             tracer.linesForLargestSource = scene.linesForLargestSource
-            return tracer.lines()
+            guard planeOnly else { return tracer.lines() }
+            tracer.planeNormal = .z
+            tracer.sliceHeight = planeHeight
+            // Le linee piane nascono alla quota delle loro sorgenti: si portano tutte sul piano scelto.
+            return tracer.lines().map { line in
+                var flat = line
+                flat.points = line.points.map { Vec3(x: $0.x, y: $0.y, z: planeHeight) }
+                return flat
+            }
         }
         for line in lines {
             drawLine(line, in: &context, camera: camera)
         }
+        let animation = AnimationDrawing(scene: scene, project: { camera.project($0)?.point },
+                                         flowSpacing: camera.distance / 18)
+        if scene.showsFlow {
+            let flow = flowCache.render(lines: lines, fieldDependent: scene.flowFieldDependent,
+                                        spacing: animation.flowSpacing) { scene.field(at: $0).length }
+            animation.drawFlow(data: flow.0, timings: flow.1, time: time, in: &context)
+        }
+        animation.drawPath(in: &context)
 
         // Linea di campo che passa per il punto sondato, in evidenza (solo se la sonda è nella finestra).
         if let probe = scene.probe, let probeLine = probeLine(through: probe, bounds: bounds, camera: camera) {
@@ -489,6 +604,8 @@ struct FieldCanvas3DView: View {
         if let probe = scene.probe {
             drawProbe(at: probe, in: &context, camera: camera)
         }
+        animation.drawParticle(in: &context)
+        animation.drawLaunchPreview(in: &context)
     }
 
     /// Distribuzione lineare di carica: rossa se positiva, blu se negativa (tratti ritagliati sul piano vicino).
@@ -501,7 +618,7 @@ struct FieldCanvas3DView: View {
             path.move(to: pa)
             path.addLine(to: pb)
         }
-        context.stroke(path, with: .color(chargeColor(line.density, enabled: line.isEnabled).opacity(0.85)),
+        context.stroke(path, with: .color(chargeColor(line.density, enabled: line.isEnabled, gravitational: scene.fieldKind == .gravitational).opacity(0.85)),
                        style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round,
                                           dash: dashed ? [8, 6] : []))
     }
@@ -523,7 +640,7 @@ struct FieldCanvas3DView: View {
     /// Riempimento trasparente della superficie: poligono per piano, rettangolo e disco; per il guscio sferico
     /// un cerchio con gradiente radiale (più trasparente al centro) che dà l'idea del volume.
     private func fillSurface(_ surface: SurfaceCharge, in context: inout GraphicsContext, camera: Camera3D) {
-        let color: Color = chargeColor(surface.density, enabled: surface.isEnabled)
+        let color: Color = chargeColor(surface.density, enabled: surface.isEnabled, gravitational: scene.fieldKind == .gravitational)
         if surface.shape == .sphere {
             guard let projected = camera.project(surface.center) else { return }
             let radius = abs(surface.radius)
@@ -578,7 +695,7 @@ struct FieldCanvas3DView: View {
                 path.addLine(to: pb)
             }
         }
-        context.stroke(path, with: .color(chargeColor(surface.density, enabled: surface.isEnabled).opacity(0.75)),
+        context.stroke(path, with: .color(chargeColor(surface.density, enabled: surface.isEnabled, gravitational: scene.fieldKind == .gravitational).opacity(0.75)),
                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round,
                                           dash: dashed ? [8, 6] : []))
     }
@@ -587,7 +704,7 @@ struct FieldCanvas3DView: View {
     /// e spigoli, rossi se la densità è positiva e blu se negativa.
     private func drawVolume(_ volume: VolumeCharge, in context: inout GraphicsContext, camera: Camera3D,
                             dashed: Bool = false) {
-        let color: Color = chargeColor(volume.density, enabled: volume.isEnabled)
+        let color: Color = chargeColor(volume.density, enabled: volume.isEnabled, gravitational: scene.fieldKind == .gravitational)
         let extent = scene.cameraDistance * 3
         if volume.shape == .ball {
             let radius = abs(volume.radius)
@@ -803,7 +920,7 @@ struct FieldCanvas3DView: View {
         let radius = screenRadius(depth: projected.depth, camera: camera)
         let center = projected.point
         let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-        let base: Color = chargeColor(source.strength, enabled: source.isEnabled)
+        let base: Color = chargeColor(source.strength, enabled: source.isEnabled, gravitational: scene.fieldKind == .gravitational)
         // Sfera: gradiente radiale con riflesso in alto a sinistra.
         let shading = GraphicsContext.Shading.radialGradient(
             Gradient(colors: [.white.opacity(0.95), base, base.opacity(0.75)]),
@@ -812,7 +929,7 @@ struct FieldCanvas3DView: View {
             endRadius: radius * 1.6)
         context.fill(Path(ellipseIn: rect), with: shading)
         context.stroke(Path(ellipseIn: rect), with: .color(.white.opacity(0.8)), lineWidth: 1)
-        let symbol = Text(source.strength >= 0 ? "+" : "−")
+        let symbol = Text(scene.fieldKind == .gravitational ? "m" : source.strength >= 0 ? "+" : "−")
             .font(.system(size: max(10, radius * 1.1), weight: .bold))
             .foregroundStyle(.white)
         context.draw(symbol, at: center)

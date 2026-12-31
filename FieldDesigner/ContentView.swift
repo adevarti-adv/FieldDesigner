@@ -14,9 +14,21 @@ struct ContentView: View {
     @State private var isImporting = false
     @State private var isConfirmingClear = false
     @State private var errorMessage: String?
+    @State private var demo = DemoRunner()
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        // Durante la dimostrazione animata la finestra è bloccata e sopra compare la didascalia.
+        ZStack(alignment: .bottom) {
+            mainContent
+                .disabled(demo.isRunning)
+            if demo.isRunning {
+                DemoOverlay(demo: demo)
+            }
+        }
+    }
+
+    private var mainContent: some View {
         NavigationSplitView {
             sidebar
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300)
@@ -26,7 +38,7 @@ struct ContentView: View {
         .fileExporter(isPresented: $isExporting,
                       document: FieldConfigurationDocument(content: scene.configuration),
                       contentType: .json,
-                      defaultFilename: "Configurazione cariche") { result in
+                      defaultFilename: "Configurazione \(scene.sourcePlural)") { result in
             if case .failure(let error) = result {
                 errorMessage = "Salvataggio non riuscito: \(error.localizedDescription)"
             }
@@ -34,7 +46,7 @@ struct ContentView: View {
         .fileImporter(isPresented: $isImporting, allowedContentTypes: [.json]) { result in
             load(result)
         }
-        .confirmationDialog("Cancellare tutte le cariche e le distribuzioni?",
+        .confirmationDialog("Cancellare tutte le \(scene.sourcePlural) e le distribuzioni?",
                             isPresented: $isConfirmingClear, titleVisibility: .visible) {
             Button("Cancella tutto", role: .destructive) { scene.removeAll() }
             Button("Annulla", role: .cancel) {}
@@ -58,13 +70,27 @@ struct ContentView: View {
             case .spatial: FieldCanvas3DView(scene: scene)
             }
         }
+        // Grafico del campo lungo il cammino della sonda e dati della carica di prova.
+        .overlay(alignment: .bottom) {
+            if !scene.pathSamples.isEmpty { PathPlotPanel(scene: scene) }
+        }
+        .overlay(alignment: .bottomLeading) {
+            ParticleReadout(scene: scene)
+        }
         .navigationTitle(scene.model.name)
         .navigationSubtitle(scene.tool != .probe
-                            ? "\(scene.tool.title): \(scene.tool.hint) · \(scene.viewMode == .spatial ? "⌘ + trascina: ruota · " : "")Destro + trascina: sposta · Rotella: zoom"
+                            ? "\(scene.tool.title(for: scene.fieldKind)): \(scene.tool.hint(for: scene.fieldKind)) · \(scene.viewMode == .spatial ? "⌘ + trascina: ruota · " : "")Destro + trascina: sposta · Rotella: zoom"
                             : scene.viewMode == .planar
                             ? "Piano \(scene.projectionPlane.title) visto da \(scene.observerOnPositiveSide ? "+" : "−")\(scene.projectionPlane.normal.name) · Click sinistro: valore del campo · Destro + trascina: sposta · Rotella: zoom"
-                            : "Trascina: ruota · Click: sonda · Destro + trascina: sposta · Rotella: zoom · ⇧ + trascina: quota di carica o sonda")
+                            : "Trascina: ruota · Click: sonda · Destro + trascina: sposta · Rotella: zoom · ⇧ + trascina: quota di \(scene.fieldKind == .electric ? "carica" : "massa") o sonda")
         .toolbar {
+            ToolbarItem {
+                Picker("Campo", selection: Binding(get: { scene.fieldKind }, set: { scene.switchField(to: $0) })) {
+                    ForEach(FieldKind.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .help("Campo elettrico (cariche) o gravitazionale (masse): ognuno conserva il proprio scenario")
+            }
             ToolbarItem {
                 Picker("Visualizzazione", selection: $scene.viewMode) {
                     ForEach(ViewMode.allCases) { Text($0.title).tag($0) }
@@ -95,8 +121,9 @@ struct ContentView: View {
 
                 Menu {
                     Picker("Inserisci", selection: Binding(get: { scene.tool }, set: { scene.tool = $0 })) {
-                        ForEach([EditTool.positive, .negative]) { tool in
-                            Label(tool.title, systemImage: tool.systemImage).tag(tool)
+                        ForEach(scene.fieldKind == .electric ? [EditTool.positive, .negative] : [EditTool.positive]) { tool in
+                            Label(tool.title(for: scene.fieldKind),
+                                  systemImage: tool.systemImage).tag(tool)
                         }
                         Divider()
                         ForEach([EditTool.segment, .ring, .infiniteLine]) { tool in
@@ -110,6 +137,9 @@ struct ContentView: View {
                         ForEach([EditTool.ball, .box, .torusVolume]) { tool in
                             Label(tool.title, systemImage: tool.systemImage).tag(tool)
                         }
+                        Divider()
+                        Label(EditTool.testCharge.title(for: scene.fieldKind), systemImage: EditTool.testCharge.systemImage)
+                            .tag(EditTool.testCharge)
                     }
                     .pickerStyle(.inline)
                 } label: {
@@ -117,7 +147,7 @@ struct ContentView: View {
                     if scene.tool == .probe {
                         Label("Inserisci", systemImage: "plus.square.dashed")
                     } else {
-                        Label(scene.tool.title, systemImage: scene.tool.systemImage)
+                        Label(scene.tool.title(for: scene.fieldKind), systemImage: scene.tool.systemImage)
                     }
                 }
                 .help("Scegli l'elemento da inserire con il click sinistro (disattiva la sonda)")
@@ -130,7 +160,7 @@ struct ContentView: View {
                 }
                 .disabled(!scene.canUndo)
                 .keyboardShortcut("z", modifiers: .command)
-                .help("Annulla l'ultima modifica a cariche e distribuzioni (⌘Z)")
+                .help("Annulla l'ultima modifica a \(scene.sourcePlural) e distribuzioni (⌘Z)")
                 Button {
                     scene.redo()
                 } label: {
@@ -145,7 +175,7 @@ struct ContentView: View {
                     Label("Cancella tutto", systemImage: "trash")
                 }
                 .disabled(scene.isEmpty)
-                .help("Cancella tutte le cariche e le distribuzioni")
+                .help("Cancella tutte le \(scene.sourcePlural) e le distribuzioni")
             }
             ToolbarItemGroup {
                 Button {
@@ -167,6 +197,12 @@ struct ContentView: View {
                     Label("Guida", systemImage: "questionmark.circle")
                 }
                 .help("Apre la guida in linea (⌘?)")
+                Button {
+                    demo.start(on: scene)
+                } label: {
+                    Label("Dimostrazione", systemImage: "play.rectangle")
+                }
+                .help("Dimostrazione animata delle funzioni principali (la tua scena viene ripristinata alla fine)")
             }
         }
     }
@@ -288,7 +324,8 @@ struct ContentView: View {
                                                    : "Sferiche (r, θ, φ)").tag(true)
                 }
                 if scene.sources.isEmpty {
-                    Text("Nessuna carica: usa il menu + (Aggiungi)")
+                    Text(scene.fieldKind == .electric ? "Nessuna carica: usa il menu + (Aggiungi)"
+                                                      : "Nessuna massa: usa il menu + (Aggiungi)")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -296,7 +333,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Circle()
-                                .fill(chargeColor(source.strength, enabled: source.isEnabled))
+                                .fill(chargeColor(source.strength, enabled: source.isEnabled, gravitational: scene.fieldKind == .gravitational))
                                 .frame(width: 10, height: 10)
                             Text(scene.model.sourceName)
                             // Valore qualsiasi (anche decimale o negativo) nell'unità scelta; salvato in C.
@@ -306,7 +343,7 @@ struct ContentView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .multilineTextAlignment(.trailing)
                                 .frame(minWidth: 60)
-                            Text(scene.chargeUnit.symbol)
+                            Text(scene.unitSymbol)
                                 .foregroundStyle(.secondary)
                             Stepper("", value: scaled, step: 1)
                                 .labelsHidden()
@@ -337,7 +374,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Circle()
-                                .fill(chargeColor(line.density, enabled: line.isEnabled))
+                                .fill(chargeColor(line.density, enabled: line.isEnabled, gravitational: scene.fieldKind == .gravitational))
                                 .frame(width: 10, height: 10)
                             Text(line.shape.title)
                             Spacer()
@@ -359,7 +396,7 @@ struct ContentView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .multilineTextAlignment(.trailing)
                                 .frame(minWidth: 60)
-                            Text("\(scene.chargeUnit.symbol)/m")
+                            Text("\(scene.unitSymbol)/m")
                                 .foregroundStyle(.secondary)
                         }
                         switch line.shape {
@@ -391,7 +428,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Circle()
-                                .fill(chargeColor(surface.density, enabled: surface.isEnabled))
+                                .fill(chargeColor(surface.density, enabled: surface.isEnabled, gravitational: scene.fieldKind == .gravitational))
                                 .frame(width: 10, height: 10)
                             Text(surface.shape.title)
                             Spacer()
@@ -411,7 +448,7 @@ struct ContentView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .multilineTextAlignment(.trailing)
                                 .frame(minWidth: 60)
-                            Text("\(scene.chargeUnit.symbol)/m²")
+                            Text("\(scene.unitSymbol)/m²")
                                 .foregroundStyle(.secondary)
                         }
                         switch surface.shape {
@@ -465,7 +502,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Circle()
-                                .fill(chargeColor(volume.density, enabled: volume.isEnabled))
+                                .fill(chargeColor(volume.density, enabled: volume.isEnabled, gravitational: scene.fieldKind == .gravitational))
                                 .frame(width: 10, height: 10)
                             Text(volume.shape.title)
                             Spacer()
@@ -485,7 +522,7 @@ struct ContentView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .multilineTextAlignment(.trailing)
                                 .frame(minWidth: 60)
-                            Text("\(scene.chargeUnit.symbol)/m³")
+                            Text("\(scene.unitSymbol)/m³")
                                 .foregroundStyle(.secondary)
                         }
                         vectorRow(volume.shape == .slab ? "Punto" : volume.shape == .cylinder ? "Punto dell'asse" : "Centro",
@@ -531,7 +568,7 @@ struct ContentView: View {
                 }
                 .onDelete { scene.volumeCharges.remove(atOffsets: $0) }
             }
-            Section("Distanza fra le cariche") {
+            Section("Distanza fra le \(scene.sourcePlural)") {
                 if scene.separation != nil {
                     let distance = Binding(get: { scene.separation ?? 0 },
                                            set: { scene.setSeparation($0) })
@@ -548,16 +585,16 @@ struct ContentView: View {
                             .labelsHidden()
                     }
                 } else {
-                    Text("Disponibile quando ci sono esattamente due cariche")
+                    Text("Disponibile quando ci sono esattamente due \(scene.sourcePlural)")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
             }
             Section("Unità e disegno") {
-                Picker("Unità di carica", selection: $scene.chargeUnit) {
-                    ForEach(ChargeUnit.allCases) { Text($0.symbol).tag($0) }
+                Picker(scene.fieldKind == .electric ? "Unità di carica" : "Unità di massa", selection: $scene.chargeUnit) {
+                    ForEach(ChargeUnit.allCases) { Text($0.symbol(for: scene.fieldKind)).tag($0) }
                 }
-                Stepper("Linee (carica maggiore): \(scene.linesForLargestSource)",
+                Stepper("Linee (\(scene.fieldKind == .electric ? "carica" : "massa") maggiore): \(scene.linesForLargestSource)",
                         value: $scene.linesForLargestSource, in: 4...64, step: 2)
                 // Con gli strumenti di inserimento le posizioni si agganciano ai punti della griglia.
                 Picker("Aggancio alla griglia", selection: $scene.snapMode) {
@@ -595,6 +632,8 @@ struct ContentView: View {
                     .pickerStyle(.segmented)
                 } else {
                     Toggle("Valori delle distanze sugli assi", isOn: $scene.showAxisValues)
+                    Toggle("Solo le linee del piano della sonda", isOn: $scene.showsPlaneLinesOnly)
+                        .help("Mostra solo le linee di campo che giacciono nel piano z = quota della sonda: sono quelle della sezione 2D xy")
                 }
             }
             Section("Sonda") {
@@ -625,6 +664,87 @@ struct ContentView: View {
                     scene.probe = .zero
                 }
             }
+            Section("Animazioni: flusso lungo le linee") {
+                Toggle("Punti che scorrono lungo le linee", isOn: $scene.showsFlow)
+                    .help("Piccoli punti si muovono lungo le linee di campo, nel verso del campo")
+                Toggle("Velocità dipendente da |E|", isOn: $scene.flowFieldDependent)
+                    .disabled(!scene.showsFlow)
+                    .help("I punti vanno più veloci dove il campo è più intenso (proporzionale alla radice di |E|) e si addensano dove è debole")
+            }
+            Section(scene.fieldKind == .electric ? "Animazioni: carica di prova" : "Animazioni: massa di prova") {
+                // Valore e segno della carica nell'unità scelta; massa in kg; attrito in 1/s.
+                // Nel campo gravitazionale l'accelerazione non dipende dalla massa: non serve la carica.
+                if scene.fieldKind == .electric {
+                    HStack {
+                        Text("q")
+                        TextField("Carica", value: scaledBinding($scene.particleCharge, unit: scene.chargeUnit),
+                                  format: .number.precision(.significantDigits(1...6)))
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(minWidth: 60)
+                        Text(scene.unitSymbol).foregroundStyle(.secondary)
+                    }
+                }
+                HStack {
+                    Text("m")
+                    TextField("Massa", value: $scene.particleMass, format: .number.precision(.significantDigits(1...6)))
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(minWidth: 60)
+                    Text("kg").foregroundStyle(.secondary)
+                }
+                HStack {
+                    Text("Attrito")
+                    Slider(value: $scene.particleDamping, in: 0...3)
+                    Text(String(format: "%.1f /s", scene.particleDamping))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .disabled(scene.particleFollowsLines)
+                Toggle("Segue le linee di campo (senza inerzia)", isOn: $scene.particleFollowsLines)
+                    .help("La \(scene.fieldKind == .electric ? "carica" : "massa") si muove sempre lungo la linea di campo, a velocità costante: la traccia coincide con la linea. Altrimenti si muove per inerzia, secondo \(scene.fieldKind == .electric ? "F = qE" : "F = mg")")
+                HStack {
+                    Button("Lancia dalla sonda") {
+                        if let probe = scene.probe { scene.launchParticle(at: probe, drag: .zero) }
+                    }
+                    .disabled(scene.probe == nil)
+                    Button("Ferma") { scene.stopParticle() }
+                        .disabled(scene.particle == nil)
+                }
+                Text("Oppure scegli Inserisci > \(scene.fieldKind == .electric ? "Carica" : "Massa") di prova: click per posizionarla, trascina per darle la velocità iniziale.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Animazioni: percorso della sonda") {
+                Picker("Percorso", selection: $scene.probePath.kind) {
+                    ForEach(ProbePath.Kind.allCases) { Text($0.title).tag($0) }
+                }
+                switch scene.probePath.kind {
+                case .none:
+                    Text("La sonda percorre un segmento o una circonferenza e il grafico mostra il campo lungo il cammino.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                case .segment:
+                    vectorRow("Inizio", $scene.probePath.start)
+                    vectorRow("Fine", $scene.probePath.end)
+                case .circle:
+                    vectorRow("Centro", $scene.probePath.center)
+                    HStack(spacing: 6) {
+                        coordinateField("R", $scene.probePath.radius, unit: "m")
+                    }
+                    .font(.caption)
+                    Picker("Piano", selection: $scene.probePath.plane) {
+                        ForEach(ProjectionPlane.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if scene.probePath.kind != .none {
+                    HStack {
+                        Button("Percorri con la sonda") { scene.walkPath() }
+                        Button("Solo il grafico") { scene.samplePath(); scene.pathProgress = nil }
+                    }
+                }
+            }
         }
         .onChange(of: scene.configuration) { old, new in
             scene.configurationDidChange(from: old, to: new)
@@ -649,16 +769,18 @@ struct ContentView: View {
                 // Un solo menu per tutte le sorgenti: le distribuzioni superficiali e volumiche
                 // si aggiungeranno come nuove sezioni.
                 Menu {
-                    Section("Carica puntiforme") {
+                    Section(scene.fieldKind == .electric ? "Carica puntiforme" : "Massa puntiforme") {
                         Button {
                             scene.addSource(sign: 1)
                         } label: {
-                            Label("Positiva", systemImage: "plus.circle")
+                            Label(scene.fieldKind == .electric ? "Positiva" : "Massa", systemImage: "plus.circle")
                         }
-                        Button {
-                            scene.addSource(sign: -1)
-                        } label: {
-                            Label("Negativa", systemImage: "minus.circle")
+                        if scene.fieldKind == .electric {
+                            Button {
+                                scene.addSource(sign: -1)
+                            } label: {
+                                Label("Negativa", systemImage: "minus.circle")
+                            }
                         }
                     }
                     Section("Distribuzione lineare") {
@@ -679,7 +801,8 @@ struct ContentView: View {
                 } label: {
                     Label("Aggiungi", systemImage: "plus")
                 }
-                .help("Aggiungi una carica puntiforme o una distribuzione di carica")
+                .help(scene.fieldKind == .electric ? "Aggiungi una carica puntiforme o una distribuzione di carica"
+                                                : "Aggiungi una massa puntiforme o una distribuzione di massa")
             }
         }
     }
@@ -696,8 +819,9 @@ struct ContentView: View {
 
     /// Binding che mostra in `unit` un valore memorizzato in coulomb.
     private func scaledBinding(_ base: Binding<Double>, unit: ChargeUnit) -> Binding<Double> {
-        Binding(get: { base.wrappedValue / unit.factor },
-                set: { base.wrappedValue = $0 * unit.factor })
+        let factor = unit.factor(for: scene.fieldKind)
+        return Binding(get: { base.wrappedValue / factor },
+                       set: { base.wrappedValue = $0 * factor })
     }
 
     // MARK: - Apertura file

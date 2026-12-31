@@ -286,7 +286,7 @@ nonisolated struct FieldLineTracer {
                 var f = totalField(at: point)
                 if let normal = planeNormal { f[normal] = 0 }
                 guard f.length > neutralThreshold else { continue }
-                if volume.density > 0 {
+                if volume.density * model.sourceSign > 0 {
                     emitting.append((point, point))
                 } else {
                     absorbing.append((point, point))
@@ -420,7 +420,7 @@ nonisolated struct FieldLineTracer {
             }
             // In un volume la linea finisce se ci entra nel verso in cui la carica la assorbe (ρ < 0 seguendo il campo,
             // ρ > 0 all'indietro): dentro una distribuzione le linee non hanno una sorgente puntuale su cui fermarsi.
-            if volumeCharges.contains(where: { $0.density * direction < 0 && $0.contains(p) }) {
+            if volumeCharges.contains(where: { $0.density * model.sourceSign * direction < 0 && $0.contains(p) }) {
                 points.append(p)
                 captured = true
                 break

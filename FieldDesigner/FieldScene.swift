@@ -22,6 +22,31 @@ enum ChargeUnit: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// Simbolo dell'unità per il tipo di campo: per il campo gravitazionale le cinque unità sono
+    /// kg, t, kt, Mt, Gt (stessa posizione nell'elenco).
+    func symbol(for kind: FieldKind) -> String {
+        guard kind == .gravitational else { return symbol }
+        switch self {
+        case .picocoulomb: return "kg"
+        case .nanocoulomb: return "t"
+        case .microcoulomb: return "kt"
+        case .millicoulomb: return "Mt"
+        case .coulomb: return "Gt"
+        }
+    }
+
+    /// Valore dell'unità nell'unità SI di base (C oppure kg).
+    func factor(for kind: FieldKind) -> Double {
+        guard kind == .gravitational else { return factor }
+        switch self {
+        case .picocoulomb: return 1
+        case .nanocoulomb: return 1e3
+        case .microcoulomb: return 1e6
+        case .millicoulomb: return 1e9
+        case .coulomb: return 1e12
+        }
+    }
+
     /// Valore dell'unità espresso in coulomb.
     var factor: Double {
         switch self {
@@ -92,7 +117,7 @@ enum ProjectionPlane: String, CaseIterable, Identifiable {
 /// Strumento attivo nella finestra del campo: con "Sonda" il click misura il campo,
 /// gli altri inseriscono cariche o distribuzioni direttamente sul disegno.
 enum EditTool: String, CaseIterable, Identifiable {
-    case probe, positive, negative, segment, ring, infiniteLine, rectangle, disc, sphere, torus, ball, box, torusVolume
+    case probe, positive, negative, segment, ring, infiniteLine, rectangle, disc, sphere, torus, ball, box, torusVolume, testCharge
 
     var id: Self { self }
 
@@ -111,6 +136,7 @@ enum EditTool: String, CaseIterable, Identifiable {
         case .ball: "Sfera piena"
         case .box: "Parallelepipedo"
         case .torusVolume: "Toro pieno"
+        case .testCharge: "Carica di prova"
         }
     }
 
@@ -129,6 +155,7 @@ enum EditTool: String, CaseIterable, Identifiable {
         case .ball: "circle.circle.fill"
         case .box: "cube"
         case .torusVolume: "circle.hexagongrid.fill"
+        case .testCharge: "arrow.up.forward.circle"
         }
     }
 
@@ -136,6 +163,26 @@ enum EditTool: String, CaseIterable, Identifiable {
     var isLineTool: Bool { self == .segment || self == .ring || self == .infiniteLine }
     var isSurfaceTool: Bool { self == .rectangle || self == .disc || self == .sphere || self == .torus }
     var isVolumeTool: Bool { self == .ball || self == .box || self == .torusVolume }
+
+    /// Titolo dello strumento per il tipo di campo (masse invece di cariche nel campo gravitazionale).
+    func title(for kind: FieldKind) -> String {
+        guard kind == .gravitational else { return title }
+        switch self {
+        case .positive, .negative: return "Massa puntiforme"
+        case .testCharge: return "Massa di prova"
+        default: return title
+        }
+    }
+
+    /// Suggerimento per il tipo di campo: nel campo gravitazionale non esiste la densità negativa.
+    func hint(for kind: FieldKind) -> String {
+        guard kind == .gravitational else { return hint }
+        switch self {
+        case .positive, .negative: return "Click: inserisce la massa · Trascina una massa: la sposta"
+        case .testCharge: return "Click: posiziona la massa di prova e la lascia andare · Trascina: velocità iniziale (lunghezza = distanza percorsa in un secondo)"
+        default: return hint.replacingOccurrences(of: " · ⌥ per densità negativa", with: "")
+        }
+    }
 
     /// Suggerimento sull'uso dello strumento, mostrato sotto il titolo.
     var hint: String {
@@ -152,6 +199,7 @@ enum EditTool: String, CaseIterable, Identifiable {
         case .ball: "Click sul centro e trascina fino al raggio · ⌥ per densità negativa"
         case .box: "Trascina da un angolo all'angolo opposto (la profondità è il lato minore) · ⌥ per densità negativa"
         case .torusVolume: "Click sul centro e trascina fino al raggio maggiore (il tubo è un terzo) · ⌥ per densità negativa"
+        case .testCharge: "Click: posiziona la carica di prova e la lascia andare · Trascina: velocità iniziale (lunghezza = distanza percorsa in un secondo)"
         }
     }
 }
@@ -182,9 +230,13 @@ struct FieldConfiguration: Codable, Equatable {
     var volumeCharges: [VolumeCharge]
     var linesForLargestSource: Int
     var chargeUnit: ChargeUnit
+    /// Campo elettrico o gravitazionale (i file più vecchi sono elettrici).
+    var fieldKind: FieldKind
 
     init(sources: [FieldSource], lineCharges: [LineCharge], surfaceCharges: [SurfaceCharge],
-         volumeCharges: [VolumeCharge] = [], linesForLargestSource: Int, chargeUnit: ChargeUnit) {
+         volumeCharges: [VolumeCharge] = [], linesForLargestSource: Int, chargeUnit: ChargeUnit,
+         fieldKind: FieldKind = .electric) {
+        self.fieldKind = fieldKind
         self.sources = sources
         self.lineCharges = lineCharges
         self.surfaceCharges = surfaceCharges
@@ -202,6 +254,7 @@ struct FieldConfiguration: Codable, Equatable {
         volumeCharges = try container.decodeIfPresent([VolumeCharge].self, forKey: .volumeCharges) ?? []
         linesForLargestSource = try container.decode(Int.self, forKey: .linesForLargestSource)
         chargeUnit = try container.decode(ChargeUnit.self, forKey: .chargeUnit)
+        fieldKind = try container.decodeIfPresent(FieldKind.self, forKey: .fieldKind) ?? .electric
     }
 }
 
@@ -209,6 +262,12 @@ struct FieldConfiguration: Codable, Equatable {
 @Observable
 final class FieldScene {
     var model: any FieldModel = ElectricFieldModel()
+    /// Tipo di campo: cambiandolo si cambia il modello (le sorgenti dell'altro campo restano memorizzate).
+    var fieldKind: FieldKind = .electric {
+        didSet { model = ElectricFieldModel(kind: fieldKind) }
+    }
+    /// Scenari degli altri tipi di campo, conservati quando si passa da un campo all'altro.
+    @ObservationIgnored private var stashedConfigurations: [FieldKind: FieldConfiguration] = [:]
     /// Un nuovo documento parte vuoto: le sorgenti si aggiungono dal menu "Aggiungi".
     var sources: [FieldSource] = []
     /// Distribuzioni lineari di carica (densità in C/m).
@@ -220,6 +279,11 @@ final class FieldScene {
     /// Numero di linee della sorgente più intensa; le altre ne hanno in proporzione.
     var linesForLargestSource = 16
     var chargeUnit: ChargeUnit = .microcoulomb
+    /// Valore e simbolo della unità di carica (o massa) corrente, nell'unità SI di base.
+    /// "cariche" o "masse", per i testi dell'interfaccia.
+    var sourcePlural: String { fieldKind == .electric ? "cariche" : "masse" }
+    var unitFactor: Double { chargeUnit.factor(for: fieldKind) }
+    var unitSymbol: String { chargeUnit.symbol(for: fieldKind) }
 
     // MARK: Vista (non salvata su file)
 
@@ -294,14 +358,14 @@ final class FieldScene {
 
     /// Aggiunge una carica puntiforme di ±1 (nell'unità corrente) nel punto indicato.
     func addSource(at position: Vec3, sign: Double) {
-        sources.append(FieldSource(position: position, strength: sign * chargeUnit.factor))
+        sources.append(FieldSource(position: position, strength: (fieldKind == .electric ? sign : 1) * unitFactor))
     }
 
     /// Distribuzione lineare definita dal trascinamento da `a` a `b` (già agganciati alla griglia):
     /// segmento da a a b, anello di centro a e raggio |b − a|, filo per a nella direzione di b − a.
     func lineCharge(for tool: EditTool, from a: Vec3, to b: Vec3, ringNormal: Vec3,
                     negative: Bool, step: Double?) -> LineCharge? {
-        let density = (negative ? -1.0 : 1.0) * chargeUnit.factor
+        let density = (negative && fieldKind == .electric ? -1.0 : 1.0) * unitFactor
         let delta = b - a
         guard delta.length > 1e-9 else { return nil }
         switch tool {
@@ -322,7 +386,7 @@ final class FieldScene {
     /// rettangolo con angoli opposti a e b nel piano di normale `normal`, disco o guscio di centro a e raggio |b − a|.
     func surfaceCharge(for tool: EditTool, from a: Vec3, to b: Vec3, normal: Vec3,
                        negative: Bool, step: Double?) -> SurfaceCharge? {
-        let density = (negative ? -1.0 : 1.0) * chargeUnit.factor
+        let density = (negative && fieldKind == .electric ? -1.0 : 1.0) * unitFactor
         let delta = b - a
         guard delta.length > 1e-9 else { return nil }
         switch tool {
@@ -352,7 +416,7 @@ final class FieldScene {
     /// e profondità pari al lato minore.
     func volumeCharge(for tool: EditTool, from a: Vec3, to b: Vec3, normal: Vec3,
                       negative: Bool, step: Double?) -> VolumeCharge? {
-        let density = (negative ? -1.0 : 1.0) * chargeUnit.factor
+        let density = (negative && fieldKind == .electric ? -1.0 : 1.0) * unitFactor
         let delta = b - a
         guard delta.length > 1e-9 else { return nil }
         switch tool {
@@ -379,7 +443,7 @@ final class FieldScene {
 
     /// Aggiunge una distribuzione volumica di densità +1 (nell'unità di carica corrente) per m³.
     func addVolumeCharge(_ shape: VolumeCharge.Shape) {
-        let density = chargeUnit.factor
+        let density = unitFactor
         switch shape {
         case .ball:
             volumeCharges.append(VolumeCharge(shape: .ball, center: .zero, radius: 2, density: density))
@@ -396,7 +460,7 @@ final class FieldScene {
 
     /// Aggiunge una distribuzione superficiale di densità +1 (nell'unità di carica corrente) per m².
     func addSurfaceCharge(_ shape: SurfaceCharge.Shape) {
-        let density = chargeUnit.factor
+        let density = unitFactor
         switch shape {
         case .plane:
             surfaceCharges.append(SurfaceCharge(shape: .plane, center: Vec3(x: 0, y: 0, z: -2), density: density))
@@ -470,9 +534,23 @@ final class FieldScene {
         return total
     }
 
+    /// Potenziale totale nel punto `p` (solo sorgenti attive); nil se il modello non ha un potenziale scalare.
+    func potential(at p: Vec3) -> Double? {
+        model.potential(at: p, sources: activeSources, lineCharges: activeLineCharges,
+                        surfaceCharges: activeSurfaceCharges, volumeCharges: activeVolumeCharges)
+    }
+
+    /// Vero se tra le sorgenti attive c'è una distribuzione infinita (filo, piano, cilindro, lastra):
+    /// il potenziale è allora definito a meno di una costante.
+    var hasInfiniteSources: Bool {
+        activeLineCharges.contains { $0.shape == .infiniteLine }
+            || activeSurfaceCharges.contains { $0.shape == .plane }
+            || activeVolumeCharges.contains { $0.shape == .cylinder || $0.shape == .slab }
+    }
+
     /// Aggiunge una distribuzione lineare di densità +1 (nell'unità di carica corrente) per metro.
     func addLineCharge(_ shape: LineCharge.Shape) {
-        let density = chargeUnit.factor
+        let density = unitFactor
         switch shape {
         case .segment:
             lineCharges.append(LineCharge(shape: .segment, start: Vec3(x: -2, y: -2, z: 0),
@@ -504,6 +582,37 @@ final class FieldScene {
     }
 
     // MARK: - Aggancio della sonda alle figure
+
+    /// Vista 3D: mostra solo le linee di campo che stanno nel piano orizzontale della sonda (z = `probeHeight`),
+    /// cioè le stesse della sezione 2D xy, invece di tutte le linee nello spazio.
+    var showsPlaneLinesOnly = false
+
+    // MARK: Animazioni (non salvate su file)
+
+    /// Punti che scorrono lungo le linee di campo, nel verso del campo.
+    var showsFlow = false
+    /// Velocità dei punti dipendente dal modulo del campo (altrimenti costante).
+    var flowFieldDependent = false
+
+    /// Carica di prova (C, con segno), massa (kg) e attrito (1/s) usati al lancio.
+    var particleCharge = 1e-6
+    var particleMass = 1e-3
+    var particleDamping = 0.0
+    /// Senza inerzia: la carica segue sempre la linea di campo.
+    var particleFollowsLines = false
+    var particle: TestParticle?
+    /// Anteprima del lancio mentre si trascina con lo strumento Carica di prova.
+    var launchPreview: (from: Vec3, to: Vec3)?
+    @ObservationIgnored var particleTask: Task<Void, Never>?
+
+    /// Cammino della sonda e grafico del campo lungo di esso.
+    var probePath = ProbePath()
+    var pathSamples: [PathSample] = []
+    /// Posizione della sonda sul cammino (0...1) durante la percorrenza.
+    var pathProgress: Double?
+    var pathQuantity = PathQuantity.magnitude
+    var pathLogScale = false
+    @ObservationIgnored var pathTask: Task<Void, Never>?
 
     /// Vista: il click della sonda si aggancia alle figure (sezioni di superfici e volumi con il piano della sonda).
     var snapsProbeToFigures = true
@@ -589,6 +698,8 @@ final class FieldScene {
     // MARK: - Annulla e ripeti
 
     /// Stati precedenti dello scenario (cariche e distribuzioni, unità, numero di linee), dal più vecchio al più recente.
+    /// Dimostrazione animata in corso: la scena è guidata dal programma e Annulla non la registra.
+    var isDemoRunning = false
     private(set) var undoStack: [FieldConfiguration] = []
     private(set) var redoStack: [FieldConfiguration] = []
     /// Istante dell'ultima modifica registrata: le modifiche ravvicinate (trascinamento, digitazione) formano un solo passo.
@@ -603,6 +714,8 @@ final class FieldScene {
 
     /// Da chiamare a ogni modifica della configurazione (la vista la osserva): registra lo stato precedente.
     func configurationDidChange(from old: FieldConfiguration, to new: FieldConfiguration) {
+        // Le modifiche fatte dalla dimostrazione animata non entrano nella cronologia.
+        if isDemoRunning { return }
         if let expected = pendingRestore {
             pendingRestore = nil
             if expected == new { return }
@@ -641,7 +754,8 @@ final class FieldScene {
                            surfaceCharges: surfaceCharges,
                            volumeCharges: volumeCharges,
                            linesForLargestSource: linesForLargestSource,
-                           chargeUnit: chargeUnit)
+                           chargeUnit: chargeUnit,
+                           fieldKind: fieldKind)
     }
 
     func apply(_ configuration: FieldConfiguration) {
@@ -651,6 +765,21 @@ final class FieldScene {
         volumeCharges = configuration.volumeCharges
         linesForLargestSource = min(max(configuration.linesForLargestSource, 4), 64)
         chargeUnit = configuration.chargeUnit
+        fieldKind = configuration.fieldKind
+    }
+
+    /// Passa a un altro tipo di campo. Lo scenario corrente viene conservato e, tornando indietro, ripristinato;
+    /// un campo mai usato parte vuoto.
+    func switchField(to kind: FieldKind) {
+        guard kind != fieldKind else { return }
+        stashedConfigurations[fieldKind] = configuration
+        probe = nil
+        stopParticle()
+        clearPath()
+        let empty = FieldConfiguration(sources: [], lineCharges: [], surfaceCharges: [], volumeCharges: [],
+                                       linesForLargestSource: linesForLargestSource,
+                                       chargeUnit: kind == .electric ? .microcoulomb : .millicoulomb, fieldKind: kind)
+        apply(stashedConfigurations[kind] ?? empty)
     }
 
     /// Distanza in metri fra le cariche; definita solo quando le sorgenti sono esattamente due.
@@ -677,6 +806,6 @@ final class FieldScene {
     func addSource(sign: Double) {
         let position = Vec3(x: Double.random(in: -5...5), y: Double.random(in: -3...3),
                             z: viewMode == .spatial ? Double.random(in: -3...3) : 0)
-        sources.append(FieldSource(position: position, strength: sign * chargeUnit.factor))
+        sources.append(FieldSource(position: position, strength: (fieldKind == .electric ? sign : 1) * unitFactor))
     }
 }

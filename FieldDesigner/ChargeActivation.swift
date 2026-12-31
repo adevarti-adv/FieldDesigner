@@ -33,6 +33,8 @@ nonisolated extension KeyedDecodingContainer {
 }
 
 /// Colore di una sorgente: rosso se positiva, blu se negativa, grigio se disattivata.
-func chargeColor(_ value: Double, enabled: Bool) -> Color {
-    enabled ? (value >= 0 ? .red : .blue) : Color.gray.opacity(0.45)
+/// Le masse del campo gravitazionale sono arancioni.
+func chargeColor(_ value: Double, enabled: Bool, gravitational: Bool = false) -> Color {
+    guard enabled else { return Color.gray.opacity(0.45) }
+    return gravitational ? .orange : (value >= 0 ? .red : .blue)
 }
