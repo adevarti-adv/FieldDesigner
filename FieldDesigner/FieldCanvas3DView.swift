@@ -159,6 +159,10 @@ struct FieldCanvas3DView: View {
     @State private var cache = FieldLineCache()
     /// Dati del flusso lungo le linee, riusati finché le linee non cambiano.
     @State private var flowCache = FlowCache()
+    /// Immagine della colorazione continua degli orbitali, riusata finché la camera non cambia.
+    @State private var orbitalCache = OrbitalImageCache()
+    @State private var orbitalFine = OrbitalFineRenderer()
+    @State private var orbitalRefreshTick = 0
 
     private let minDistance = 1e-12
     private let maxDistance = 1e12
@@ -584,8 +588,10 @@ struct FieldCanvas3DView: View {
             }
         }
         drawSnapPoints(in: &context, camera: camera)
-        for line in lines {
-            drawLine(line, in: &context, camera: camera)
+        if scene.showsFieldLines {
+            for line in lines {
+                drawLine(line, in: &context, camera: camera)
+            }
         }
         let animation = AnimationDrawing(scene: scene, project: { camera.project($0)?.point },
                                          flowSpacing: camera.distance / 18)
@@ -627,6 +633,41 @@ struct FieldCanvas3DView: View {
             drawVolume(draft, in: &context, camera: camera, dashed: true)
         }
 
+        if let display = scene.orbitalDisplay {
+            if scene.orbitalStyle == .continuous {
+                struct Key: Hashable {
+                    var id: UUID; var width: Double; var height: Double
+                    var yaw: Double; var pitch: Double; var distance: Double; var target: Vec3
+                }
+                let key = Key(id: display.id, width: Double(camera.size.width), height: Double(camera.size.height),
+                              yaw: scene.cameraYaw, pitch: scene.cameraPitch, distance: camera.distance,
+                              target: scene.cameraTarget)
+                _ = orbitalRefreshTick   // si ridisegna quando l'immagine definitiva è pronta
+                // Immagine definitiva se già pronta; altrimenti un'anteprima grossolana (veloce) mentre la
+                // definitiva si calcola in background, con una breve attesa per non accumulare calcoli durante lo zoom.
+                var image = orbitalFine.image(for: key)
+                if image == nil {
+                    image = orbitalCache.image(for: key) {
+                        display.continuousImage(camera: camera, viewRadius: camera.position.length,
+                                                cell: 20, pointStride: 8)
+                    }
+                    let viewRadius = camera.position.length
+                    let snapshot = camera
+                    orbitalFine.request(key: key) {
+                        display.continuousImage(camera: snapshot, viewRadius: viewRadius)
+                    } completion: {
+                        orbitalRefreshTick += 1
+                    }
+                }
+                if let image {
+                    context.draw(Image(decorative: image, scale: 1),
+                                 in: CGRect(origin: .zero, size: camera.size))
+                }
+            } else {
+                display.drawCloud(in: &context, viewRadius: camera.position.length) { camera.project($0)?.point }
+            }
+        }
+
         // Dalla più lontana alla più vicina, così le sfere vicine coprono quelle lontane.
         let visible = scene.drawnSources
             .compactMap { source in camera.project(source.position).map { (source: source, projected: $0) } }
@@ -640,6 +681,7 @@ struct FieldCanvas3DView: View {
         }
         animation.drawParticle(in: &context)
         animation.drawLaunchPreview(in: &context)
+        animation.drawAtom(in: &context)
         if let marker = scene.snapMarker, let p = camera.project(marker)?.point {
             context.stroke(Path(ellipseIn: CGRect(x: p.x - 9, y: p.y - 9, width: 18, height: 18)),
                            with: .color(.accentColor), lineWidth: 2)
@@ -1024,3 +1066,44 @@ struct FieldCanvas3DView: View {
         context.stroke(Path(ellipseIn: marker), with: .color(.white), lineWidth: 1.5)
     }
 }
+
+
+#Preview("3D – orbitali dell'azoto") {
+    let scene = FieldScene()
+    scene.viewMode = .spatial
+    scene.setUpOrbitals(z: 7, selection: .atom, synchronous: true)
+    return FieldCanvas3DView(scene: scene).frame(width: 640, height: 480)
+}
+
+#Preview("3D – orbitale 3d (z²), colorazione continua") {
+    let scene = FieldScene()
+    scene.viewMode = .spatial
+    scene.showsFieldLines = false
+    scene.setUpOrbitals(z: 1, selection: .single(Orbital(n: 3, angular: .dz2)), synchronous: true)
+    return FieldCanvas3DView(scene: scene).frame(width: 640, height: 480)
+}
+
+#Preview("3D – dentro l'atomo di azoto (zoom)") {
+    let scene = FieldScene()
+    scene.viewMode = .spatial
+    scene.showsFieldLines = false
+    scene.setUpOrbitals(z: 7, selection: .atom, synchronous: true)
+    scene.cameraDistance = 2 * OrbitalDisplay.bohrRadius
+    return FieldCanvas3DView(scene: scene).frame(width: 640, height: 480)
+}
+
+private func manganesePreview(distance fraction: Double?) -> some View {
+    let scene = FieldScene()
+    scene.viewMode = .spatial
+    scene.showsFieldLines = false
+    scene.setUpOrbitals(z: 25, selection: .atom, synchronous: true)
+    if let fraction, let display = scene.orbitalDisplay {
+        scene.cameraDistance = fraction * display.extent * OrbitalDisplay.bohrRadius
+    }
+    return FieldCanvas3DView(scene: scene).frame(width: 640, height: 480)
+}
+
+#Preview("3D – manganese, vista iniziale") { manganesePreview(distance: nil) }
+#Preview("3D – manganese, zoom 0,3 E") { manganesePreview(distance: 0.3) }
+#Preview("3D – manganese, zoom 0,08 E") { manganesePreview(distance: 0.08) }
+#Preview("3D – manganese, zoom 0,02 E") { manganesePreview(distance: 0.02) }

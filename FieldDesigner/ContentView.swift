@@ -33,13 +33,17 @@ struct ContentView: View {
     @State private var demo = DemoRunner()
     // Scheda della barra laterale e pannelli chiusi (per titolo).
     @State private var sidebarTab = SidebarTab.scene
-    @State private var collapsedPanels: Set<String> = []
+    @State private var collapsedPanels: Set<String> = ["Animazioni: flusso lungo le linee", "Animazioni: percorso della sonda"]
     // Simulazione predefinita scelta, una per campo.
+    @State private var orbitalZ = 7
+    @State private var orbitalSelection = OrbitalSelection.atom
     @State private var electricPresetID = SimulationPreset.electric[0].id
     @State private var gravityPresetID = SimulationPreset.gravitational[0].id
     // Dati del calcolo dell'orbita circolare, uno per campo.
     @State private var gravityOrbit = OrbitCalculation.standard(for: .gravitational)
     @State private var electricOrbit = OrbitCalculation.standard(for: .electric)
+    @State private var gravityInputs = OrbitInputs.standard(for: .gravitational)
+    @State private var electricInputs = OrbitInputs.standard(for: .electric)
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #else
@@ -115,8 +119,17 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             if !scene.pathSamples.isEmpty { PathPlotPanel(scene: scene) }
         }
+        .overlay(alignment: .top) {
+            PlaybackBar(scene: scene)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            OrbitalLegendOverlay(scene: scene)
+        }
         .overlay(alignment: .bottomLeading) {
             ParticleReadout(scene: scene)
+        }
+        .overlay(alignment: .bottomLeading) {
+            AtomReadout(scene: scene)
         }
         .navigationTitle(scene.model.name)
         #if os(macOS)
@@ -157,6 +170,9 @@ struct ContentView: View {
                     Label("Sonda", systemImage: EditTool.probe.systemImage)
                 }
                 .toggleStyle(.button)
+                #if !os(macOS)
+                .labelStyle(.titleAndIcon)
+                #endif
                 .help("Sonda: il click mostra il valore del campo nel punto")
 
                 // Accanto alla sonda. Sempre presente (così non sparisce quando la barra si ridisegna);
@@ -203,27 +219,7 @@ struct ContentView: View {
                 }
                 .help("Scegli l'elemento da inserire con il click sinistro (disattiva la sonda)")
             }
-            #if !os(macOS)
-            // Sull'iPad i tasti modificatori della tastiera sono interruttori a schermo.
-            ToolbarItemGroup {
-                if scene.fieldKind == .electric {
-                    Toggle(isOn: $scene.touchNegative) {
-                        Label("Negativa", systemImage: "minus.circle")
-                    }
-                    .toggleStyle(.button)
-                }
-                Toggle(isOn: $scene.touchVertical) {
-                    Label("Quota", systemImage: "arrow.up.and.down")
-                }
-                .toggleStyle(.button)
-                if scene.viewMode == .spatial {
-                    Toggle(isOn: $scene.touchRotate) {
-                        Label("Ruota", systemImage: "rotate.3d")
-                    }
-                    .toggleStyle(.button)
-                }
-            }
-            #endif
+            #if os(macOS)
             ToolbarItemGroup {
                 Button {
                     scene.undo()
@@ -275,7 +271,57 @@ struct ContentView: View {
                     Label("Dimostrazione", systemImage: "play.rectangle")
                 }
                 .help("Dimostrazione animata delle funzioni principali (la tua scena viene ripristinata alla fine)")
+                #if os(macOS)
+                Button {
+                    NSApplication.shared.terminate(nil)
+                } label: {
+                    Label("Esci", systemImage: "power")
+                }
+                .help("Chiude FieldDesigner (⌘Q)")
+                #endif
             }
+            #else
+            // Su iPad le icone da sole sono troppo piccole e vicine: azioni con nome e raggruppate in menu.
+            ToolbarItem {
+                Menu {
+                    if scene.fieldKind == .electric {
+                        Toggle(isOn: $scene.touchNegative) { Label("Carica negativa", systemImage: "minus.circle") }
+                    }
+                    Toggle(isOn: $scene.touchVertical) { Label("Modifica la quota", systemImage: "arrow.up.and.down") }
+                    if scene.viewMode == .spatial {
+                        Toggle(isOn: $scene.touchRotate) { Label("Ruota la camera", systemImage: "rotate.3d") }
+                    }
+                } label: {
+                    Label("Tocco", systemImage: "hand.tap")
+                }
+            }
+            ToolbarItem {
+                Button { scene.undo() } label: { Label("Annulla", systemImage: "arrow.uturn.backward") }
+                    .disabled(!scene.canUndo)
+            }
+            ToolbarItem {
+                Button { scene.redo() } label: { Label("Ripristina", systemImage: "arrow.uturn.forward") }
+                    .disabled(!scene.canRedo)
+            }
+            ToolbarItem {
+                Menu {
+                    Button { scene.resetView() } label: {
+                        Label("Reimposta vista", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
+                    }
+                    Button { scene.probe = nil } label: { Label("Nascondi sonda", systemImage: "eye.slash") }
+                        .disabled(scene.probe == nil)
+                    Button { demo.start(on: scene) } label: { Label("Dimostrazione", systemImage: "play.rectangle") }
+                    Button { showHelp() } label: { Label("Guida", systemImage: "questionmark.circle") }
+                    Divider()
+                    Button(role: .destructive) { isConfirmingClear = true } label: {
+                        Label("Cancella tutto", systemImage: "trash")
+                    }
+                    .disabled(scene.isEmpty)
+                } label: {
+                    Label("Altro", systemImage: "ellipsis.circle")
+                }
+            }
+            #endif
         }
     }
 
@@ -294,14 +340,81 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack {
-                Button("Prepara") { scene.setUp(preset.setup, run: false) }
+                Button("Prepara") { preset.prepare(in: scene, run: false) }
                     .help("Sostituisce lo scenario di questo campo con la simulazione, pronta per Avvia (si può annullare con ⌘Z)")
-                Button("Prepara e avvia") { scene.setUp(preset.setup, run: true) }
+                Button("Prepara e avvia") { preset.prepare(in: scene, run: true) }
+            }
+            if scene.particle != nil || scene.atom != nil {
+                Label("Simulazione pronta: Avvia, Reset e Ferma sono nella barra sopra l'area di disegno.", systemImage: "play.circle")
+                    .font(.caption)
+                    .foregroundStyle(.tint)
             }
         }
     }
 
+    // MARK: - Orbitali atomici
+
+    private var orbitalPanel: some View {
+        panel(.animations, "Orbitali atomici") {
+            Picker("Atomo", selection: $orbitalZ) {
+                ForEach(1...OrbitalAtom.maxZ, id: \.self) { z in
+                    Text("\(z) – \(OrbitalAtom.symbol(z: z)) – \(OrbitalAtom.elementName(z: z))").tag(z)
+                }
+            }
+            .onChange(of: orbitalZ) { redrawOrbitals(force: false) }
+            Picker("Mostra", selection: $orbitalSelection) {
+                Text("Atomo (orbitali occupati)").tag(OrbitalSelection.atom)
+                ForEach(Orbital.all) { orbital in
+                    let occupied = OrbitalAtom.isOccupied(orbital, z: orbitalZ)
+                    Text("Solo \(orbital.name)" + (occupied ? "" : " (eccitato)")).tag(OrbitalSelection.single(orbital))
+                }
+            }
+            .onChange(of: orbitalSelection) { redrawOrbitals(force: false) }
+            Toggle("Linee di campo", isOn: $scene.showsFieldLines)
+                .help("Mostra o nasconde le linee del campo elettrico del nucleo, per vedere meglio gli orbitali")
+            Picker("Vista 3D", selection: $scene.orbitalStyle) {
+                ForEach(OrbitalStyle.allCases) { Text($0.title).tag($0) }
+            }
+            .help("Come si disegna l'orbitale in 3D: colorazione continua come nella sezione 2D, oppure nuvola di punti")
+            if let display = scene.orbitalDisplay, !display.legend.isEmpty {
+                // Legenda dei colori: un colore per ogni sottolivello.
+                HStack(spacing: 8) {
+                    ForEach(display.legend, id: \.label) { entry in
+                        HStack(spacing: 3) {
+                            Circle().fill(OrbitalPalette.swiftUIColor(entry.color)).frame(width: 9, height: 9)
+                            Text(entry.label).font(.caption)
+                        }
+                    }
+                }
+            }
+            if let display = scene.orbitalDisplay {
+                Text(display.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Disegna") { redrawOrbitals(force: true) }
+                    .help("Sostituisce lo scenario con il nucleo e la nuvola di probabilità degli orbitali (si può annullare con ⌘Z). In 2D si vede la sezione sul piano di proiezione, in 3D la nuvola di punti")
+                Button("Nascondi") { scene.hideOrbitals() }
+                    .disabled(!scene.orbitalsActive)
+                if scene.orbitalsActive, scene.orbitalDisplay == nil {
+                    ProgressView().controlSize(.small)
+                }
+            }
+        }
+    }
+
+    /// Ridisegna gli orbitali con la scelta corrente: se già mostrati, a ogni cambio di scelta; altrimenti solo con Disegna.
+    private func redrawOrbitals(force: Bool) {
+        guard force || scene.orbitalsActive else { return }
+        scene.setUpOrbitals(z: orbitalZ, selection: orbitalSelection)
+    }
+
     // MARK: - Calcoli: orbita circolare
+
+    private var orbitInputs: Binding<OrbitInputs> {
+        scene.fieldKind == .electric ? $electricInputs : $gravityInputs
+    }
 
     private var orbit: Binding<OrbitCalculation> {
         scene.fieldKind == .electric ? $electricOrbit : $gravityOrbit
@@ -327,16 +440,17 @@ struct ContentView: View {
         let kind = scene.fieldKind
         let electric = kind == .electric
         let calculation = orbit
+        let inputs = orbitInputs
         return panel(.calculations, "Calcoli: orbita circolare") {
-            Text(electric ? "Velocità e periodo di una carica che gira attorno a una carica fissa di segno opposto. Poi il programma prepara la simulazione."
-                          : "Velocità e periodo di un satellite che gira attorno a un corpo, a una data quota. Poi il programma prepara la simulazione.")
+            Text(electric ? "Compila i dati che conosci e lascia vuota la grandezza da calcolare (carica centrale, raggio, velocità o periodo). Poi il programma prepara la simulazione."
+                          : "Compila i dati che conosci e lascia vuota la grandezza da calcolare (massa del corpo centrale, quota, raggio, velocità o periodo). Poi il programma prepara la simulazione.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Text(electric ? "Carica centrale" : "Corpo centrale").font(.subheadline.weight(.semibold))
             HStack {
-                numberField(electric ? "Q" : "M", value: calculation.centralStrength, unit: electric ? "C" : "kg")
+                optionalField(electric ? "Q" : "M", value: inputs.strength, unit: electric ? "C" : "kg")
                 objectMenu(ReferenceTables.groups(for: kind), help: "Valori noti del corpo centrale") { object in
-                    calculation.centralStrength.wrappedValue = object.strength(for: kind)
+                    inputs.strength.wrappedValue = object.strength(for: kind)
                     calculation.centralRadius.wrappedValue = object.radius ?? 0
                 }
             }
@@ -356,20 +470,56 @@ struct ContentView: View {
             if electric {
                 numberField("q", value: calculation.orbiterCharge, unit: "C")
             }
-            Picker("Dato", selection: calculation.given) {
-                ForEach(calculation.wrappedValue.availableGivens) { Text($0.title).tag($0) }
-            }
-            let given = calculation.wrappedValue.availableGivens.contains(calculation.wrappedValue.given)
-                ? calculation.wrappedValue.given : .radius
-            HStack {
-                numberField(given == .period ? "T" : given == .altitude ? "h" : "r", value: calculation.value,
-                            unit: given.unit)
-                let typical = orbitTypicalValues(for: given)
-                if !typical.isEmpty {
-                    quantityMenu(typical, unit: given.unit, help: "Valori tipici") { calculation.value.wrappedValue = $0 }
+            Text("Orbita").font(.subheadline.weight(.semibold))
+            if !electric {
+                HStack {
+                    optionalField("h", value: inputs.altitude, unit: "m")
+                    quantityMenu(orbitTypicalValues(for: .altitude), unit: "m", help: "Valori tipici") { inputs.altitude.wrappedValue = $0 }
                 }
             }
-            switch calculation.wrappedValue.solve() {
+            HStack {
+                optionalField("r", value: inputs.radius, unit: "m")
+                let typical = orbitTypicalValues(for: .radius)
+                if !typical.isEmpty {
+                    quantityMenu(typical, unit: "m", help: "Valori tipici") { inputs.radius.wrappedValue = $0 }
+                }
+            }
+            optionalField("v", value: inputs.speed, unit: "m/s")
+            HStack {
+                optionalField("T", value: inputs.period, unit: "s")
+                let typical = orbitTypicalValues(for: .period)
+                if !typical.isEmpty {
+                    quantityMenu(typical, unit: "s", help: "Valori tipici") { inputs.period.wrappedValue = $0 }
+                }
+            }
+            Button("Azzera tutti i campi") {
+                inputs.wrappedValue = OrbitInputs()
+                calculation.centralRadius.wrappedValue = 0
+                calculation.orbiterMass.wrappedValue = 0
+                if electric { calculation.orbiterCharge.wrappedValue = 0 }
+            }
+            .help("Svuota tutti i campi del calcolo, compresi corpo centrale e satellite, per ricominciare da zero")
+            switch inputs.wrappedValue.resolve(calculation.wrappedValue) {
+            case .failure(let problem):
+                Text(problem.message).font(.callout).foregroundStyle(.orange)
+            case .success(let resolved):
+                let solved = resolved.calculation
+                if !resolved.computed.isEmpty {
+                    Text("Calcolato: " + resolved.computed.joined(separator: ", "))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tint)
+                }
+                orbitResults(solved, electric: electric)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func orbitResults(_ calculation: OrbitCalculation, electric: Bool) -> some View {
+        let strengthText = SmartNumberFormat().format(calculation.centralStrength)
+        Text("\(electric ? "Carica centrale" : "Massa centrale"): \(strengthText) \(electric ? "C" : "kg")")
+            .font(.caption.monospacedDigit())
+        switch calculation.solve() {
             case .failure(let problem):
                 Text(problem.message).font(.callout).foregroundStyle(.orange)
             case .success(let result):
@@ -390,12 +540,16 @@ struct ContentView: View {
                 .font(.caption.monospacedDigit())
                 .textSelection(.enabled)
                 HStack {
-                    Button("Prepara la simulazione") { scene.setUpOrbit(calculation.wrappedValue, run: false); sidebarTab = .animations }
+                    Button("Prepara la simulazione") { scene.setUpOrbit(calculation, run: false) }
                         .help("Sostituisce lo scenario di questo campo con il corpo centrale e il corpo in orbita, pronto per Avvia (si può annullare con ⌘Z)")
-                    Button("Prepara e avvia") { scene.setUpOrbit(calculation.wrappedValue, run: true); sidebarTab = .animations }
+                    Button("Prepara e avvia") { scene.setUpOrbit(calculation, run: true) }
                 }
+            if scene.particle != nil || scene.atom != nil {
+                Label("Simulazione pronta: Avvia, Reset e Ferma sono nella barra sopra l'area di disegno.", systemImage: "play.circle")
+                    .font(.caption)
+                    .foregroundStyle(.tint)
             }
-        }
+            }
     }
 
     /// Testo di una voce delle tabelle di valori noti: nome, carica o massa e, se noto, il raggio.
@@ -906,6 +1060,8 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Toggle("Linee di campo", isOn: $scene.showsFieldLines)
+                    .help("Mostra o nasconde le linee di campo (restano le sorgenti, la particella e le animazioni)")
                 if scene.viewMode == .planar {
                     Picker("Piano di proiezione", selection: $scene.projectionPlane) {
                         ForEach(ProjectionPlane.allCases) { Text($0.title).tag($0) }
@@ -953,6 +1109,7 @@ struct ContentView: View {
                 }
             }
             presetPanel
+            if scene.fieldKind == .electric { orbitalPanel }
             panel(.animations, "Animazioni: flusso lungo le linee") {
                 Toggle("Punti che scorrono lungo le linee", isOn: $scene.showsFlow)
                     .help("Piccoli punti si muovono lungo le linee di campo, nel verso del campo")
@@ -1009,14 +1166,21 @@ struct ContentView: View {
                     }
                     .disabled(scene.probe == nil)
                     .help("Mette la particella nel punto della sonda, ferma: poi imposti i valori e premi Avvia")
-                    Button("Avvia") { scene.startParticle() }
-                        .disabled(scene.particle?.status != .ready)
-                        .help("Avvia il moto con i valori impostati")
-                    Button("Reset") { scene.resetParticle() }
-                        .disabled(scene.particle == nil || scene.particle?.status == .ready)
-                        .help("Riporta la particella alla posizione e alla velocità iniziali: poi puoi cambiare i parametri e riavviare")
-                    Button("Ferma") { scene.stopParticle() }
-                        .disabled(scene.particle == nil)
+                    Button("Avvia") {
+                        if scene.atom != nil { scene.toggleAtomPause() } else { scene.startParticle() }
+                    }
+                    .disabled(scene.atom != nil ? scene.atom?.status == .running : scene.particle?.status != .ready)
+                    .help("Avvia il moto con i valori impostati (per l'atomo: avvia o riprende)")
+                    Button("Reset") {
+                        if scene.atom != nil { scene.resetAtom() } else { scene.resetParticle() }
+                    }
+                    .disabled(scene.atom != nil ? scene.atom?.status == .ready
+                              : (scene.particle == nil || scene.particle?.status == .ready))
+                    .help("Riporta la particella (o gli elettroni) alla posizione e alla velocità iniziali: poi puoi cambiare i parametri e riavviare")
+                    Button("Ferma") {
+                        if scene.atom != nil { scene.toggleAtomPause() } else { scene.stopParticle() }
+                    }
+                    .disabled(scene.atom != nil ? scene.atom?.status != .running : scene.particle == nil)
                 }
                 timeScaleFields
                 Text("Oppure scegli Inserisci > \(scene.fieldKind == .electric ? "Carica" : "Massa") di prova: click per posizionarla, trascina per darle la velocità iniziale. La particella resta ferma finché non premi Avvia, così hai il tempo di impostare i valori.")
@@ -1147,6 +1311,18 @@ struct ContentView: View {
 
     // MARK: - Velocità iniziale della particella di prova
 
+    /// Campo numerico facoltativo: vuoto = grandezza da calcolare.
+    private func optionalField(_ label: String, value: Binding<Double?>, unit: String) -> some View {
+        HStack {
+            Text(label).frame(minWidth: 44, alignment: .leading)
+            TextField(label, value: value, format: SmartNumberFormat(), prompt: Text("da calcolare"))
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .frame(minWidth: 60)
+            Text(unit).foregroundStyle(.secondary)
+        }
+    }
+
     private func numberField(_ label: String, value: Binding<Double>, unit: String, disabled: Bool = false) -> some View {
         HStack {
             Text(label).frame(minWidth: 44, alignment: .leading)
@@ -1260,4 +1436,32 @@ struct ContentView: View {
 
 #Preview {
     ContentView()
+}
+
+
+/// Legenda dei colori sopra l'area di disegno quando sono mostrati gli orbitali: un colore per sottolivello
+/// (atomo) oppure i due segni della funzione d'onda (orbitale singolo).
+struct OrbitalLegendOverlay: View {
+    let scene: FieldScene
+
+    var body: some View {
+        if let display = scene.orbitalDisplay {
+            let entries: [(label: String, color: OrbitalPalette.RGB)] = display.isSingle
+                ? [("segno +", OrbitalPalette.positiveSign), ("segno −", OrbitalPalette.negativeSign)]
+                : display.legend
+            VStack(alignment: .leading, spacing: 3) {
+                Text(display.isSingle ? "Funzione d'onda" : "Sottolivelli").font(.caption.bold())
+                ForEach(entries, id: \.label) { entry in
+                    HStack(spacing: 6) {
+                        Circle().fill(OrbitalPalette.swiftUIColor(entry.color)).frame(width: 10, height: 10)
+                        Text(entry.label).font(.caption)
+                    }
+                }
+            }
+            .padding(8)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .padding(10)
+            .allowsHitTesting(false)
+        }
+    }
 }

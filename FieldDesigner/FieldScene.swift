@@ -591,6 +591,8 @@ final class FieldScene {
     /// Vista 3D: mostra solo le linee di campo che stanno nel piano orizzontale della sonda (z = `probeHeight`),
     /// cioè le stesse della sezione 2D xy, invece di tutte le linee nello spazio.
     var showsPlaneLinesOnly = false
+    /// Disegno delle linee di campo (nascondibili, per esempio durante le simulazioni).
+    var showsFieldLines = true
 
     // MARK: Modificatori di tastiera (Mac) e loro equivalenti a schermo (iPad)
 
@@ -668,6 +670,16 @@ final class FieldScene {
     /// Anteprima del lancio mentre si trascina con lo strumento Carica di prova.
     var launchPreview: (from: Vec3, to: Vec3)?
     @ObservationIgnored var particleTask: Task<Void, Never>?
+    /// Simulazione di un atomo completo (nucleo fermo ed elettroni che interagiscono), se attiva.
+    var atom: AtomState?
+    /// Orbitali atomici da disegnare (sezione 2D / nuvola 3D), se attivi.
+    var orbitalDisplay: OrbitalDisplay?
+    var orbitalStyle = OrbitalStyle.continuous
+    /// Numero dell'ultima richiesta di calcolo degli orbitali (le risposte più vecchie si scartano).
+    @ObservationIgnored var orbitalRequest = 0
+    /// True da quando si chiede di disegnare gli orbitali a quando si nascondono (anche se il calcolo non è finito).
+    var orbitalsActive = false
+    @ObservationIgnored var atomTask: Task<Void, Never>?
 
     /// Cammino della sonda e grafico del campo lungo di esso.
     var probePath = ProbePath()

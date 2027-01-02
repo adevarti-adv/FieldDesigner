@@ -51,6 +51,17 @@ import SwiftUI
         .frame(width: 640, height: 480)
 }
 
+#Preview("2D – atomo di litio (3 elettroni)") {
+    let scene = FieldScene()
+    scene.setUpAtom(z: 3, electrons: 3, run: false)
+    if var atom = scene.atom {
+        for _ in 0..<60 { AtomModel.advance(&atom, by: 0.5) }
+        scene.atom = atom
+    }
+    return FieldCanvasView(scene: scene)
+        .frame(width: 640, height: 480)
+}
+
 #Preview("2D – Terra da tabella, vista adattata") {
     let scene = FieldScene()
     scene.switchField(to: .gravitational)
@@ -222,6 +233,8 @@ struct FieldCanvasView: View {
     @State private var cache = FieldLineCache()
     /// Dati del flusso lungo le linee, riusati finché le linee non cambiano.
     @State private var flowCache = FlowCache()
+    /// Immagine della sezione degli orbitali, riusata finché la vista non cambia.
+    @State private var orbitalCache = OrbitalImageCache()
 
     private let minWorldWidth = 1e-12
     private let maxWorldWidth = 1e12
@@ -335,6 +348,29 @@ struct FieldCanvasView: View {
 
     // MARK: - Disegno
 
+    /// Sezione della densità degli orbitali sul piano di proiezione (coordinata normale = 0), sotto le linee.
+    private func drawOrbitalSlice(in context: inout GraphicsContext, transform: ViewTransform) {
+        guard let display = scene.orbitalDisplay else { return }
+        let cell: CGFloat = 4
+        let width = Int(transform.size.width / cell), height = Int(transform.size.height / cell)
+        let sx = transform.size.width / CGFloat(max(width, 1)), sy = transform.size.height / CGFloat(max(height, 1))
+        struct Key: Hashable {
+            var id: UUID; var width: Int; var height: Int; var worldWidth: Double
+            var u: Double; var v: Double; var plane: ProjectionPlane; var mirrored: Bool
+        }
+        let key = Key(id: display.id, width: width, height: height, worldWidth: transform.worldWidth,
+                      u: transform.center[transform.plane.horizontal], v: transform.center[transform.plane.vertical],
+                      plane: transform.plane, mirrored: transform.mirrored)
+        let image = orbitalCache.image(for: key) {
+            display.sliceImage(width: width, height: height) { i, j in
+                transform.toWorld(CGPoint(x: i * Double(sx), y: j * Double(sy)), normalValue: 0)
+            }
+        }
+        if let image {
+            context.draw(Image(decorative: image, scale: 1), in: CGRect(origin: .zero, size: transform.size))
+        }
+    }
+
     private func draw(in context: inout GraphicsContext, transform: ViewTransform, time: Double = 0) {
         let plane = transform.plane
         // Le linee si tracciano anche fuori dalla vista (fino alle sorgenti e oltre),
@@ -378,9 +414,12 @@ struct FieldCanvasView: View {
         if scene.tool != .probe || draggedID != nil, let step = snapStep(transform) {
             drawSnapGrid(step: step, in: &context, transform: transform)
         }
+        drawOrbitalSlice(in: &context, transform: transform)
         drawAxes(in: &context, transform: transform)
-        for line in lines {
-            drawLine(line, in: &context, transform: transform)
+        if scene.showsFieldLines {
+            for line in lines {
+                drawLine(line, in: &context, transform: transform)
+            }
         }
         let animation = AnimationDrawing(scene: scene, project: { transform.toScreen($0) },
                                          flowSpacing: transform.worldWidth / 22)
@@ -421,6 +460,7 @@ struct FieldCanvasView: View {
         }
         animation.drawParticle(in: &context)
         animation.drawLaunchPreview(in: &context)
+        animation.drawAtom(in: &context)
         if let marker = scene.snapMarker { drawSnapMarker(marker, in: &context, transform: transform) }
     }
 
@@ -879,4 +919,17 @@ struct FieldCanvasView: View {
             }?
             .source.id
     }
+}
+
+
+#Preview("2D – orbitali dell'azoto") {
+    let scene = FieldScene()
+    scene.setUpOrbitals(z: 7, selection: .atom, synchronous: true)
+    return FieldCanvasView(scene: scene).frame(width: 520, height: 400)
+}
+
+#Preview("2D – orbitale 3d (xy)") {
+    let scene = FieldScene()
+    scene.setUpOrbitals(z: 1, selection: .single(Orbital(n: 3, angular: .dxy)), synchronous: true)
+    return FieldCanvasView(scene: scene).frame(width: 520, height: 400)
 }

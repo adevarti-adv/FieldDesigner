@@ -234,6 +234,7 @@ extension FieldScene {
 
     private func createParticle(at point: Vec3, velocity requested: Vec3, run: Bool) {
         stopParticle()
+        stopAtom()
         let planar = viewMode == .planar
         let axis: Axis? = planar ? projectionPlane.normal : nil
         var position = point
@@ -623,6 +624,121 @@ struct PathPlotPanel: View {
 
 // MARK: - Pannello della carica di prova
 
+/// Barra di riproduzione sopra l'area di disegno: Avvia/Pausa, Reset, Ferma e velocità del tempo simulato, per la
+/// particella di prova o per l'atomo. Compare solo quando c'è qualcosa da animare, in qualunque scheda della barra laterale.
+struct PlaybackBar: View {
+    @Bindable var scene: FieldScene
+
+    private enum State { case ready, running, paused, finished(String) }
+
+    private var state: State? {
+        if let atom = scene.atom {
+            switch atom.status {
+            case .ready: return .ready
+            case .running: return .running
+            case .paused: return .paused
+            }
+        }
+        guard let particle = scene.particle else { return nil }
+        switch particle.status {
+        case .ready: return .ready
+        case .running: return .running
+        case .paused: return .paused
+        case .captured: return .finished("Catturata")
+        case .escaped: return .finished("Allontanata")
+        case .landed: return .finished("Sulla superficie")
+        }
+    }
+
+    private var title: String {
+        scene.atom != nil ? "Atomo" : scene.fieldKind == .electric ? "Carica di prova" : "Massa di prova"
+    }
+
+    private func toggle() {
+        if scene.atom != nil { scene.toggleAtomPause() } else { scene.toggleParticlePause() }
+    }
+
+    private func reset() {
+        if scene.atom != nil { scene.resetAtom() } else { scene.resetParticle() }
+    }
+
+    private func stop() {
+        if scene.atom != nil { scene.stopAtom() } else { scene.stopParticle() }
+    }
+
+    /// Cambia la velocità del tempo simulato di un fattore.
+    private func speed(by factor: Double) {
+        if var atom = scene.atom {
+            atom.timeScale *= factor
+            scene.atom = atom
+        } else if var particle = scene.particle {
+            particle.timeScale *= factor
+            scene.particle = particle
+            if scene.particleTimeScaleOverride != nil { scene.particleTimeScaleOverride = particle.timeScale }
+        }
+    }
+
+    var body: some View {
+        if let state {
+            // Se lo spazio non basta (iPad in verticale) si passa alla versione con sole icone.
+            ViewThatFits(in: .horizontal) {
+                bar(state, compact: false)
+                bar(state, compact: true)
+            }
+            .padding(.top, 12)
+        }
+    }
+
+    @ViewBuilder
+    private func bar(_ state: State, compact: Bool) -> some View {
+        if compact { content(state, compact: true).labelStyle(.iconOnly) }
+        else { content(state, compact: false).labelStyle(.titleAndIcon) }
+    }
+
+    private func content(_ state: State, compact: Bool) -> some View {
+        HStack(spacing: compact ? 8 : 14) {
+            if !compact { Text(title).font(.headline) }
+            Button { toggle() } label: {
+                switch state {
+                case .running: Label("Pausa", systemImage: "pause.fill")
+                case .paused: Label("Riprendi", systemImage: "play.fill")
+                default: Label("Avvia", systemImage: "play.fill")
+                }
+            }
+            .disabled({ if case .finished = state { true } else { false } }())
+            Button { reset() } label: { Label("Reset", systemImage: "arrow.counterclockwise") }
+                .disabled({ if case .ready = state { true } else { false } }())
+            Button { stop() } label: { Label("Ferma", systemImage: "stop.fill") }
+            Toggle(isOn: $scene.showsFieldLines) { Label("Linee", systemImage: "scribble.variable") }
+                .toggleStyle(.button)
+                .help("Mostra o nasconde le linee di campo")
+            Menu {
+                Button("Più lento (÷2)") { speed(by: 0.5) }
+                Button("Più veloce (×2)") { speed(by: 2) }
+            } label: {
+                Label("Tempo", systemImage: "speedometer")
+            }
+            if !compact {
+                Group {
+                    switch state {
+                    case .ready: Text("Pronta")
+                    case .running: Text("In corso")
+                    case .paused: Text("In pausa")
+                    case .finished(let text): Text(text)
+                    }
+                }
+                .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: Capsule())
+        .fixedSize()
+    }
+}
+
 struct ParticleReadout: View {
     @Bindable var scene: FieldScene
 
@@ -633,35 +749,10 @@ struct ParticleReadout: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(scene.fieldKind == .electric ? "Carica di prova" : "Massa di prova").font(.headline)
-                    Spacer()
-                    Button {
-                        scene.toggleParticlePause()
-                    } label: {
-                        Image(systemName: particle.status == .paused || particle.status == .ready ? "play.fill" : "pause.fill")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(particle.status == .captured || particle.status == .escaped || particle.status == .landed)
-                    .help(particle.status == .ready ? "Avvia" : particle.status == .paused ? "Riprendi" : "Pausa")
-                    Button {
-                        scene.resetParticle()
-                    } label: {
-                        Image(systemName: "arrow.counterclockwise")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(particle.status == .ready)
-                    .help("Reset: riporta la particella nella situazione iniziale, pronta per un nuovo avvio")
-                    Button {
-                        scene.stopParticle()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                    }
-                    .buttonStyle(.borderless)
-                    .help(scene.fieldKind == .electric ? "Ferma e toglie la carica con la sua traccia" : "Ferma e toglie la massa con la sua traccia")
                 }
                 switch particle.status {
                 case .ready:
                     Text("Pronta: imposta i valori e premi Avvia").foregroundStyle(.secondary)
-                    Button("Avvia") { scene.startParticle() }
                 case .running: EmptyView()
                 case .paused: Text("In pausa").foregroundStyle(.secondary)
                 case .captured: Text(scene.fieldKind == .electric ? "Catturata da una carica" : "Catturata da una massa").foregroundStyle(.orange)
@@ -790,6 +881,36 @@ struct AnimationDrawing {
                      at: center)
     }
 
+    // MARK: Atomo
+
+    /// Elettroni dell'atomo in simulazione, con la loro scia (posizioni in unità atomiche → metri).
+    func drawAtom(in context: inout GraphicsContext) {
+        guard let atom = scene.atom else { return }
+        let bohr = AtomState.bohrRadius
+        for electron in atom.electrons {
+            let color: Color = electron.spin == 0 ? .blue : .cyan
+            let points = electron.trail.compactMap { project($0 * bohr) }
+            if points.count >= 2 {
+                let chunks = 5
+                let size = max(points.count / chunks, 1)
+                for chunk in 0..<chunks {
+                    let lower = max(chunk * size - 1, 0)
+                    let upper = chunk == chunks - 1 ? points.count : min((chunk + 1) * size, points.count)
+                    guard upper - lower >= 2 else { continue }
+                    var path = Path()
+                    path.move(to: points[lower])
+                    for point in points[(lower + 1)..<upper] { path.addLine(to: point) }
+                    context.stroke(path, with: .color(color.opacity(0.1 + 0.6 * Double(chunk + 1) / Double(chunks))),
+                                   style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                }
+            }
+            guard let center = project(electron.position * bohr) else { continue }
+            let rect = CGRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10)
+            context.fill(Path(ellipseIn: rect), with: .color(color))
+            context.stroke(Path(ellipseIn: rect), with: .color(.white), lineWidth: 1.2)
+        }
+    }
+
     /// Anteprima del lancio: freccia dal punto di partenza alla fine del trascinamento.
     func drawLaunchPreview(in context: inout GraphicsContext) {
         guard let preview = scene.launchPreview, let a = project(preview.from), let b = project(preview.to) else { return }
@@ -833,4 +954,10 @@ struct AnimationDrawing {
         context.stroke(shape, with: .color(.green.opacity(0.8)),
                        style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [7, 5]))
     }
+}
+
+#Preview("Barra di riproduzione") {
+    let scene = FieldScene()
+    scene.setUpOrbit(OrbitCalculation.standard(for: .gravitational), run: false)
+    return PlaybackBar(scene: scene).frame(width: 640, height: 80)
 }
