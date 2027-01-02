@@ -15,7 +15,19 @@ struct SimulationPreset: Identifiable {
     let kind: FieldKind
     /// Descrizione e valori principali, mostrati nella barra laterale.
     let summary: String
-    let setup: ScenarioSetup
+    /// Scena da preparare con un corpo mobile (orbite, lanci, Rutherford)...
+    var setup: ScenarioSetup?
+    /// ...oppure atomo con più elettroni (protoni, elettroni).
+    var atom: (z: Int, electrons: Int)?
+
+    /// Prepara la simulazione nella scena.
+    func prepare(in scene: FieldScene, run: Bool) {
+        if let atom {
+            scene.setUpAtom(z: atom.z, electrons: atom.electrons, run: run)
+        } else if let setup {
+            scene.setUp(setup, run: run)
+        }
+    }
 
     static func presets(for kind: FieldKind) -> [SimulationPreset] {
         kind == .electric ? electric : gravitational
@@ -76,7 +88,26 @@ struct SimulationPreset: Identifiable {
                                                      velocity: Vec3(x: speed, y: 0, z: 0), viewWidth: 1.5e-12))
     }
 
+    /// Atomo o ione con `z` protoni ed `n` elettroni, modello classico con vincoli di Heisenberg e di Pauli.
+    private static func atomPreset(id: String, title: String, z: Int, electrons n: Int) -> SimulationPreset {
+        let initial = AtomModel.initialElectrons(z: z, count: n)
+        let energy = AtomState.totalEnergy(z: z, initial) * AtomState.hartreeInEV
+        let shells = AtomModel.shells(electrons: n).map(String.init).joined(separator: " + ")
+        var summary = "Nucleo di carica +\(z) e e \(n) elettroni che interagiscono fra loro (disposti su gusci: \(shells)), "
+            + "in un piano. Modello classico con vincoli di Heisenberg e di Pauli: gli elettroni di spin opposto "
+            + "hanno colori diversi. Energia iniziale \(number(energy)) eV"
+        if let real = AtomModel.realEnergy(z: z, electrons: n) {
+            summary += " (valore reale \(number(-real * AtomState.hartreeInEV)) eV)"
+        }
+        summary += ". Il nucleo è tenuto fermo."
+        return SimulationPreset(id: id, title: title, kind: .electric, summary: summary, setup: nil,
+                                atom: (z: z, electrons: n))
+    }
+
     static let electric: [SimulationPreset] = [
+        atomPreset(id: "atomHe", title: "Atomo di elio (2 elettroni)", z: 2, electrons: 2),
+        atomPreset(id: "atomLi", title: "Atomo di litio (3 elettroni)", z: 3, electrons: 3),
+        atomPreset(id: "ionLi", title: "Ione litio Li+ (2 elettroni)", z: 3, electrons: 2),
         hydrogenic(id: "h1", title: "Idrogeno, stato fondamentale (n = 1)", z: 1, n: 1, nucleus: "un protone"),
         hydrogenic(id: "h2", title: "Idrogeno, primo livello eccitato (n = 2)", z: 1, n: 2, nucleus: "un protone"),
         hydrogenic(id: "h3", title: "Idrogeno, n = 3", z: 1, n: 3, nucleus: "un protone"),
@@ -119,6 +150,57 @@ struct SimulationPreset: Identifiable {
                                                      viewCenter: Vec3(x: 2 * earth.radius, y: 0, z: 0)))
     }
 
+    /// Terra attorno al Sole: orbita ellittica con eccentricità 0,0167, partendo dal perielio (inizio gennaio).
+    private static let earthSun: SimulationPreset = {
+        let perihelion = 1.4709e11, eccentricity = 0.0167
+        let mu = bigG * sun.mass
+        let speed = (mu * (1 + eccentricity) / perihelion).squareRoot()
+        let aphelion = perihelion * (1 + eccentricity) / (1 - eccentricity)
+        let semiMajor = (perihelion + aphelion) / 2
+        let period = 2 * Double.pi * (semiMajor * semiMajor * semiMajor / mu).squareRoot()
+        let summary = "La Terra attorno al Sole (tenuto fermo), dal perielio: distanza \(number(perihelion)) m, "
+            + "velocità \(number(speed)) m/s, eccentricità \(number(eccentricity)): l'orbita è quasi circolare ma "
+            + "un po' ellittica. Afelio a \(number(aphelion)) m, periodo \(number(period / 86400)) giorni."
+        return SimulationPreset(id: "earthSun", title: "Terra attorno al Sole", kind: .gravitational,
+                                summary: summary,
+                                setup: ScenarioSetup(kind: .gravitational, centralStrength: sun.mass,
+                                                     centralRadius: sun.radius, orbiterMass: earth.mass, orbiterCharge: 0,
+                                                     position: Vec3(x: perihelion, y: 0, z: 0),
+                                                     velocity: Vec3(x: 0, y: speed, z: 0), viewWidth: 4.5e11))
+    }()
+
+    /// Fionda gravitazionale: volo ravvicinato di Giove, descritto nel sistema di riferimento del pianeta, dove
+    /// Giove è fermo e la sonda cambia solo direzione (non velocità). Nel sistema del Sole, il moto di Giove si somma
+    /// e la sonda esce con una velocità diversa.
+    private static let slingshot: SimulationPreset = {
+        let mass = 1.8982e27, radius = 6.9911e7
+        let mu = bigG * mass
+        let vInf = 1e4                    // velocità all'infinito rispetto a Giove
+        let periapsis = 5 * radius
+        let planetSpeed = 1.307e4         // velocità orbitale di Giove attorno al Sole
+        let eccentricity = 1 + periapsis * vInf * vInf / mu
+        let impact = periapsis * (1 + 2 * mu / (periapsis * vInf * vInf)).squareRoot()
+        let deflection = 2 * asin(1 / eccentricity)
+        // Sistema del Sole: Giove si muove lungo −y; la sonda arriva lungo +x e viene deviata verso −y.
+        let inSun = (x: vInf, y: -planetSpeed)
+        let outSun = (x: vInf * cos(deflection), y: -vInf * sin(deflection) - planetSpeed)
+        let speedIn = hypot(inSun.x, inSun.y), speedOut = hypot(outSun.x, outSun.y)
+        let startX = -3e9
+        let startSpeed = (vInf * vInf + 2 * mu / hypot(startX, impact)).squareRoot()
+        let summary = "Sonda che passa vicino a Giove (massa \(number(mass)) kg), a \(number(periapsis)) m dal centro. "
+            + "Si vede nel sistema di riferimento di Giove, tenuto fermo: qui la velocità all'infinito (\(number(vInf)) m/s) "
+            + "non cambia, ma la traiettoria si piega di \(number(deflection * 180 / Double.pi))°. "
+            + "Aggiungendo il moto di Giove attorno al Sole (\(number(planetSpeed)) m/s) la velocità rispetto al Sole "
+            + "passa da \(number(speedIn)) a \(number(speedOut)) m/s: è la fionda gravitazionale. "
+            + "La velocità mostrata nella simulazione è quella rispetto a Giove."
+        return SimulationPreset(id: "slingshot", title: "Fionda gravitazionale (Giove)", kind: .gravitational,
+                                summary: summary,
+                                setup: ScenarioSetup(kind: .gravitational, centralStrength: mass, centralRadius: radius,
+                                                     orbiterMass: 721, orbiterCharge: 0,
+                                                     position: Vec3(x: startX, y: impact, z: 0),
+                                                     velocity: Vec3(x: startSpeed, y: 0, z: 0), viewWidth: 6e9))
+    }()
+
     /// Cometa di Halley: orbita ellittica attorno al Sole, partendo dal perielio.
     private static let halley: SimulationPreset = {
         let perihelion = 8.766e10, eccentricity = 0.967
@@ -146,9 +228,9 @@ struct SimulationPreset: Identifiable {
                  note: "Il periodo è il giorno siderale: il satellite resta sopra lo stesso punto della Terra."),
         circular(id: "moon", title: "Luna attorno alla Terra", center: earth, mass: 7.342e22, radius: 3.844e8,
                  note: "Approssimazione circolare; la Terra è tenuta ferma."),
-        circular(id: "earthSun", title: "Terra attorno al Sole", center: sun, mass: earth.mass, radius: 1.495978707e11,
-                 note: "Orbita circolare a 1 unità astronomica."),
+        earthSun,
         halley,
+        slingshot,
         verticalLaunch(id: "up10", title: "Lancio verticale a 10 km/s (ricade)", speed: 1e4,
                        note: "Sotto la velocità di fuga: la massa sale, si ferma e ricade, fermandosi sulla superficie."),
         verticalLaunch(id: "up11", title: "Lancio verticale a 11,2 km/s (fuga)", speed: 1.12e4,
