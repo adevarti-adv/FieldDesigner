@@ -32,11 +32,17 @@ struct OrbitCalculation: Equatable {
         case missingData
         case repulsive
         case insideBody(radius: Double)
+        case insufficient
+        case inconsistent
 
         var message: String {
             switch self {
             case .missingData: "Inserisci valori positivi e diversi da zero."
             case .repulsive: "Le due cariche hanno lo stesso segno: si respingono e non esiste un'orbita."
+            case .insufficient:
+                "Dati insufficienti: lascia vuota una sola grandezza da calcolare e compila le altre (servono il corpo centrale e almeno uno fra raggio, quota, velocità e periodo; oppure due fra raggio, velocità e periodo)."
+            case .inconsistent:
+                "I dati non sono coerenti fra loro (scarto oltre il 2%): svuota la grandezza che vuoi calcolare."
             case .insideBody(let radius):
                 "L'orbita sarebbe dentro il corpo centrale, che ha raggio \(SmartNumberFormat().format(radius)) m."
             }
@@ -130,6 +136,69 @@ struct OrbitCalculation: Equatable {
     }
 }
 
+/// Dati dell'orbita circolare, tutti facoltativi: si compilano quelli noti e si lasciano vuoti quelli da calcolare.
+struct OrbitInputs: Equatable {
+    /// Massa (kg) o carica (C) del corpo centrale.
+    var strength: Double?
+    var radius: Double?
+    /// Quota sul suolo (solo gravità).
+    var altitude: Double?
+    var speed: Double?
+    var period: Double?
+
+    static func standard(for kind: FieldKind) -> OrbitInputs {
+        let base = OrbitCalculation.standard(for: kind)
+        return kind == .gravitational
+            ? OrbitInputs(strength: base.centralStrength, altitude: base.value)
+            : OrbitInputs(strength: base.centralStrength, radius: base.value)
+    }
+
+    /// Completa i dati mancanti con le leggi dell'orbita circolare (v² r = μ, T = 2π r / v) e restituisce il calcolo
+    /// completo più i nomi delle grandezze ricavate. `base` fornisce kind, raggio del corpo centrale e corpo orbitante.
+    func resolve(_ base: OrbitCalculation) -> Result<(calculation: OrbitCalculation, computed: [String]), OrbitCalculation.Problem> {
+        let kind = base.kind
+        let constant = abs(ElectricFieldModel(kind: kind).constant)
+        let factor = kind == .gravitational ? constant : constant * abs(base.orbiterCharge) / base.orbiterMass
+        guard factor.isFinite, factor > 0, base.orbiterMass > 0, base.centralRadius >= 0 else { return .failure(.missingData) }
+        let given = [strength.map(abs), radius, altitude, speed, period].compactMap { $0 }
+        guard given.allSatisfy({ $0 > 0 && $0.isFinite }) else { return .failure(.missingData) }
+        if kind == .electric, let strength, strength * base.orbiterCharge > 0 { return .failure(.repulsive) }
+
+        var mu = strength.map { abs($0) * factor }
+        var r = radius ?? altitude.map { base.centralRadius + $0 }
+        var v = speed, t = period
+        let twoPi = 2 * Double.pi
+        for _ in 0..<4 {
+            if r == nil, let mu, let v { r = mu / (v * v) }
+            if r == nil, let mu, let t { r = cbrt(mu * t * t / (twoPi * twoPi)) }
+            if r == nil, let v, let t { r = v * t / twoPi }
+            if v == nil, let mu, let r { v = (mu / r).squareRoot() }
+            if v == nil, let r, let t { v = twoPi * r / t }
+            if t == nil, let r, let v { t = twoPi * r / v }
+            if mu == nil, let r, let v { mu = v * v * r }
+        }
+        guard let mu, let r, let v, let t else { return .failure(.insufficient) }
+
+        func close(_ a: Double, _ b: Double) -> Bool { abs(a - b) <= 0.02 * max(abs(a), abs(b)) }
+        guard close(v * v * r, mu), close(t * v, twoPi * r) else { return .failure(.inconsistent) }
+        if let radius, let altitude, !close(radius, base.centralRadius + altitude) { return .failure(.inconsistent) }
+
+        var calculation = base
+        let magnitude = mu / factor
+        calculation.centralStrength = strength
+            ?? (kind == .gravitational ? magnitude : (base.orbiterCharge > 0 ? -magnitude : magnitude))
+        calculation.given = .radius
+        calculation.value = r
+        var computed: [String] = []
+        if strength == nil { computed.append(kind == .gravitational ? "massa del corpo centrale" : "carica centrale") }
+        if radius == nil { computed.append("raggio") }
+        if altitude == nil, kind == .gravitational { computed.append("quota") }
+        if speed == nil { computed.append("velocità") }
+        if period == nil { computed.append("periodo") }
+        return .success((calculation, computed))
+    }
+}
+
 /// Un intervallo di tempo in forma leggibile: "1 h 32 min 34 s", "5,5 giorni" ...
 func durationText(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "-" }
@@ -182,6 +251,7 @@ extension FieldScene {
         if fieldKind != setup.kind { switchField(to: setup.kind) }
         removeAll()
         stopParticle()
+        stopAtom()
 
         // Il corpo centrale: sfera piena a densità uniforme se ha dimensioni, altrimenti sorgente puntiforme.
         if setup.kind == .gravitational, setup.centralRadius > 0 {
