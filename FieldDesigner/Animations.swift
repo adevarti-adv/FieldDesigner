@@ -102,7 +102,7 @@ final class FlowCache {
 /// Carica di prova che si muove nel campo. Le grandezze sono in unità SI; il tempo simulato scorre più
 /// velocemente o più lentamente di quello reale secondo `timeScale`, scelto al lancio perché il moto sia ben visibile.
 nonisolated struct TestParticle {
-    enum Status { case running, paused, captured, escaped }
+    enum Status { case ready, running, paused, captured, escaped, landed }
 
     var position: Vec3
     var velocity: Vec3
@@ -124,6 +124,12 @@ nonisolated struct TestParticle {
     var home: Vec3
     var status = Status.running
     var field = Vec3.zero
+    /// Posizione e velocità al momento dell'avvio, per il reset.
+    var startPosition = Vec3.zero
+    var startVelocity = Vec3.zero
+    /// Volumi solidi (campo gravitazionale) in cui la particella si trovava già al lancio: non la fermano finché
+    /// non ne è uscita.
+    var ignoredVolumes: Set<UUID> = []
 
     var force: Vec3 { field * charge }
     var kineticEnergy: Double { 0.5 * mass * velocity.lengthSquared }
@@ -135,36 +141,138 @@ extension FieldScene {
     var particleCoupling: Double { fieldKind == .electric ? particleCharge : particleMass }
 
     /// Distanza dalla sorgente più vicina (cariche puntiformi, fili e superfici), per limitare il passo vicino ad esse.
-    private func nearestSourceDistance(_ p: Vec3) -> Double {
+    /// Nel campo gravitazionale conta anche la distanza dalla superficie delle sfere solide (non meno di `solidFloor`),
+    /// così il passo si accorcia avvicinandosi ad esse e l'atterraggio è preciso.
+    private func nearestSourceDistance(_ p: Vec3, solidFloor: Double) -> Double {
         var best = Double.infinity
+        if fieldKind == .gravitational {
+            for volume in activeVolumeCharges where volume.shape == .ball {
+                best = min(best, max(abs((p - volume.center).length - volume.radius), solidFloor))
+            }
+        }
         for source in activeSources { best = min(best, (p - source.position).length) }
         for line in activeLineCharges { best = min(best, line.distance(to: p)) }
         for surface in activeSurfaceCharges { best = min(best, surface.distance(to: p)) }
         return best
     }
 
-    /// Lancia una carica di prova da `point`; `drag` è lo spostamento trascinato (m): la carica parte con la
-    /// velocità che le farebbe percorrere quella distanza in un secondo di tempo reale.
-    func launchParticle(at point: Vec3, drag: Vec3) {
+    /// Velocità iniziale (m/s) dei valori inseriti nella barra laterale, nel piano o nello spazio della vista corrente.
+    var launchVelocity: Vec3 {
+        get {
+            let v = particleSpeed
+            if viewMode == .planar {
+                let a = particlePlaneAngle * .pi / 180
+                var result = Vec3.zero
+                result[projectionPlane.horizontal] = v * cos(a)
+                result[projectionPlane.vertical] = v * sin(a)
+                return result
+            }
+            let az = particleAzimuth * .pi / 180, el = particleElevation * .pi / 180
+            return Vec3(x: v * cos(el) * cos(az), y: v * cos(el) * sin(az), z: v * sin(el))
+        }
+        set { setLaunchVelocity(newValue) }
+    }
+
+    /// Imposta modulo e direzione da un vettore velocità. Se il vettore è nullo le direzioni restano quelle di prima.
+    func setLaunchVelocity(_ v: Vec3) {
+        var v = v
+        if viewMode == .planar { v[projectionPlane.normal] = 0 }
+        let speed = v.length
+        particleSpeed = speed
+        guard speed > 1e-300 else { return }
+        if viewMode == .planar {
+            particlePlaneAngle = atan2(v[projectionPlane.vertical], v[projectionPlane.horizontal]) * 180 / .pi
+        } else {
+            particleAzimuth = atan2(v.y, v.x) * 180 / .pi
+            particleElevation = asin(max(-1, min(1, v.z / speed))) * 180 / .pi
+        }
+    }
+
+    /// Secondi simulati per secondo reale al lancio da `position` con velocità iniziale di modulo `speed`:
+    /// quello impostato dall'utente, oppure uno scelto perché il moto sia ben visibile (un tratto tipico in circa 2 s).
+    func launchTimeScale(at position: Vec3, speed: Double) -> Double {
+        if let override = particleTimeScaleOverride, override > 0 { return override }
+        let scale = max(viewMode == .planar ? viewWidth / 4 : cameraDistance / 4, 1e-15)
+        // Campo di riferimento: nel punto, o a una distanza tipica se lì è nullo.
+        let reference = max(field(at: position).length, field(at: position + Vec3(x: scale, y: 0, z: 0)).length, 1e-9)
+        let acceleration = abs(particleCoupling) / max(particleMass, 1e-60) * reference
+        // Un tratto lungo `scale` da fermo si percorre in circa 2 s di tempo reale.
+        var timeScale = (2 * scale / max(acceleration, 1e-300)).squareRoot() / 2
+        // Con una velocità iniziale elevata il moto non deve attraversare la scena troppo in fretta.
+        if speed > 1e-300 { timeScale = min(timeScale, scale / (2 * speed)) }
+        return max(timeScale, 1e-30)
+    }
+
+    /// Posiziona la particella di prova in `point`, ferma e pronta: l'utente ha il tempo di impostare velocità,
+    /// carica, massa e posizione, e poi preme Avvia.
+    func placeParticle(at point: Vec3) {
+        createParticle(at: point, velocity: launchVelocity, run: false)
+    }
+
+    /// Come `placeParticle(at:)`, trascinando: `drag` è lo spostamento (m) che la particella percorrerebbe in un
+    /// secondo di tempo reale. La velocità risultante viene scritta nei campi della barra laterale, dove si può rifinire.
+    func placeParticle(at point: Vec3, drag: Vec3) {
+        var position = point
+        if viewMode == .planar { position[projectionPlane.normal] = probeHeight }
+        // Il tempo simulato dipende dalla velocità, che dipende dal tempo: si risolve con il tempo "da fermo".
+        let timeScale = launchTimeScale(at: position, speed: 0)
+        createParticle(at: point, velocity: drag / timeScale, run: false)
+    }
+
+    /// Anteprima del lancio: velocità (m/s) che un trascinamento da `from` a `to` darebbe alla particella.
+    func dragLaunchVelocity(from: Vec3, to: Vec3) -> Vec3 {
+        var v = (to - from) / launchTimeScale(at: from, speed: 0)
+        if viewMode == .planar { v[projectionPlane.normal] = 0 }
+        return v
+    }
+
+    /// Avvia il moto della particella pronta, con i valori che si trovano ora nella barra laterale.
+    func startParticle() {
+        guard let current = particle, current.status == .ready else { return }
+        createParticle(at: current.position, velocity: launchVelocity, run: true)
+    }
+
+    private func createParticle(at point: Vec3, velocity requested: Vec3, run: Bool) {
         stopParticle()
         let planar = viewMode == .planar
         let axis: Axis? = planar ? projectionPlane.normal : nil
         var position = point
         if let axis { position[axis] = probeHeight }
-        let scale = max(planar ? viewWidth / 4 : cameraDistance / 4, 1e-3)
-        // Campo di riferimento: nel punto, o a una distanza tipica se lì è nullo.
-        let reference = max(field(at: position).length, field(at: position + Vec3(x: scale, y: 0, z: 0)).length, 1e-9)
-        let acceleration = abs(particleCoupling) / max(particleMass, 1e-30) * reference
-        // Un tratto lungo `scale` da fermo si percorre in circa 2 s di tempo reale.
-        let timeScale = max((2 * scale / max(acceleration, 1e-30)).squareRoot() / 2, 1e-9)
-        var velocity = drag / timeScale
+        let scale = max(planar ? viewWidth / 4 : cameraDistance / 4, 1e-15)
+        var velocity = requested
         if let axis { velocity[axis] = 0 }
-        particle = TestParticle(position: position, velocity: velocity, charge: particleCoupling, mass: max(particleMass, 1e-30),
+        let ignored = solidBodyAdjustment(&position, tolerance: 0.02 * scale)
+        setLaunchVelocity(velocity)
+        let timeScale = launchTimeScale(at: position, speed: velocity.length)
+        particle = TestParticle(position: position, velocity: velocity, charge: particleCoupling, mass: max(particleMass, 1e-60),
                                 damping: particleDamping, followsLines: particleFollowsLines, trail: [position],
                                 timeScale: timeScale, scale: scale, constrainedAxis: axis,
                                 home: planar ? viewCenter : cameraTarget)
+        particle?.ignoredVolumes = ignored
         particle?.field = field(at: position)
-        runParticle()
+        particle?.startPosition = position
+        particle?.startVelocity = velocity
+        if run {
+            runParticle()
+        } else {
+            particle?.status = .ready
+        }
+    }
+
+    /// Riporta la particella nella situazione iniziale (posizione e velocità del lancio), ferma e pronta:
+    /// si possono cambiare i parametri e premere di nuovo Avvia.
+    func resetParticle() {
+        guard var current = particle, current.status != .ready else { return }
+        particleTask?.cancel()
+        particleTask = nil
+        current.position = current.startPosition
+        current.velocity = current.startVelocity
+        current.trail = [current.startPosition]
+        current.time = 0
+        current.status = .ready
+        current.field = field(at: current.startPosition)
+        setLaunchVelocity(current.startVelocity)
+        particle = current
     }
 
     /// Mette in pausa o riprende la carica di prova.
@@ -179,7 +287,9 @@ extension FieldScene {
             current.status = .running
             particle = current
             runParticle()
-        case .captured, .escaped:
+        case .ready:
+            startParticle()
+        case .captured, .escaped, .landed:
             break
         }
     }
@@ -207,6 +317,51 @@ extension FieldScene {
         }
     }
 
+    /// Campo gravitazionale: i volumi sono corpi solidi. Se la particella nasce dentro una sfera, ma a una profondità
+    /// inferiore a `tolerance` (il click sul bordo non è preciso), la porta sulla superficie. Restituisce gli altri
+    /// volumi che la contengono: li attraverserà senza fermarsi finché non ne esce.
+    func solidBodyAdjustment(_ position: inout Vec3, tolerance: Double) -> Set<UUID> {
+        guard fieldKind == .gravitational else { return [] }
+        var ignored = Set<UUID>()
+        for volume in activeVolumeCharges where volume.contains(position) {
+            let offset = position - volume.center
+            if volume.shape == .ball, volume.radius - offset.length <= tolerance, offset.length > 0 {
+                position = volume.center + offset * (volume.radius / offset.length)
+            } else {
+                ignored.insert(volume.id)
+            }
+        }
+        return ignored
+    }
+
+    /// Campo gravitazionale: se nel passo da `previous` a `p.position` la particella è entrata in un corpo solido,
+    /// la ferma sulla sua superficie (ricerca per bisezione del punto d'ingresso).
+    private func land(_ p: inout TestParticle, from previous: Vec3) -> Bool {
+        for volume in activeVolumeCharges {
+            let inside = volume.contains(p.position)
+            if p.ignoredVolumes.contains(volume.id) {
+                if !inside { p.ignoredVolumes.remove(volume.id) }
+                continue
+            }
+            guard inside else { continue }
+            var outside = previous, within = p.position
+            if volume.contains(previous) {
+                // Partita dalla superficie e rientrata subito: resta dov'era.
+                within = previous
+            } else {
+                for _ in 0..<50 {
+                    let middle = (outside + within) / 2
+                    if volume.contains(middle) { within = middle } else { outside = middle }
+                }
+            }
+            p.position = within
+            p.velocity = .zero
+            p.status = .landed
+            return true
+        }
+        return false
+    }
+
     /// Avanza la carica di `realSeconds` secondi di tempo reale: integrazione di Runge-Kutta del 4° ordine con
     /// sotto-passi che si accorciano vicino alle sorgenti (dove il campo cresce).
     private func stepParticle(_ p: inout TestParticle, realSeconds: Double) {
@@ -214,7 +369,7 @@ extension FieldScene {
         let charge = p.charge, mass = p.mass
         let damping = p.damping / p.timeScale
         let axis = p.constrainedAxis
-        let captureRadius = max(0.02 * p.scale, 1e-3)
+        let captureRadius = max(0.02 * p.scale, 1e-15)
         let followsSign = charge >= 0 ? 1.0 : -1.0
         // Velocità lungo le linee (senza inerzia): mezza lunghezza tipica al secondo di tempo reale.
         let lineSpeed = 0.5 * p.scale / p.timeScale
@@ -234,9 +389,12 @@ extension FieldScene {
         }
 
         var substeps = 0
-        while remaining > 1e-15, substeps < 400, p.status == .running {
+        // Soglia relativa: a scale molto piccole (atomi) il tempo simulato di un fotogramma è minuscolo.
+        let tolerance = remaining * 1e-9
+        while remaining > tolerance, substeps < 400, p.status == .running {
             substeps += 1
-            let distance = min(nearestSourceDistance(p.position), 50 * p.scale)
+            let previous = p.position
+            let distance = min(nearestSourceDistance(p.position, solidFloor: 1e-4 * p.scale), 50 * p.scale)
             var h: Double
             if p.followsLines {
                 h = min(remaining, 0.02 * min(distance, p.scale) / max(lineSpeed, 1e-300))
@@ -248,8 +406,9 @@ extension FieldScene {
                 p.velocity = k1 * lineSpeed
             } else {
                 let a = acceleration(p.position, p.velocity).length
-                let speed = max(p.velocity.length, (a * max(distance, 1e-9)).squareRoot(), 1e-12)
-                h = min(remaining, 0.02 * max(distance, 1e-9) / speed)
+                let floorDistance = 1e-9 * p.scale
+                let speed = max(p.velocity.length, (a * max(distance, floorDistance)).squareRoot(), 1e-12 * p.scale / p.timeScale)
+                h = min(remaining, 0.02 * max(distance, floorDistance) / speed)
                 let x = p.position, v = p.velocity
                 let a1 = acceleration(x, v)
                 let x2 = x + v * (h / 2), v2 = v + a1 * (h / 2)
@@ -263,6 +422,7 @@ extension FieldScene {
             }
             remaining -= h
             p.time += h
+            if fieldKind == .gravitational, land(&p, from: previous) { break }
             // Entra in una carica puntiforme: si ferma lì.
             if let hit = activeSources.first(where: { ($0.position - p.position).length < captureRadius }) {
                 p.position = hit.position
@@ -477,11 +637,19 @@ struct ParticleReadout: View {
                     Button {
                         scene.toggleParticlePause()
                     } label: {
-                        Image(systemName: particle.status == .paused ? "play.fill" : "pause.fill")
+                        Image(systemName: particle.status == .paused || particle.status == .ready ? "play.fill" : "pause.fill")
                     }
                     .buttonStyle(.borderless)
-                    .disabled(particle.status == .captured || particle.status == .escaped)
-                    .help(particle.status == .paused ? "Riprendi" : "Pausa")
+                    .disabled(particle.status == .captured || particle.status == .escaped || particle.status == .landed)
+                    .help(particle.status == .ready ? "Avvia" : particle.status == .paused ? "Riprendi" : "Pausa")
+                    Button {
+                        scene.resetParticle()
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(particle.status == .ready)
+                    .help("Reset: riporta la particella nella situazione iniziale, pronta per un nuovo avvio")
                     Button {
                         scene.stopParticle()
                     } label: {
@@ -491,12 +659,16 @@ struct ParticleReadout: View {
                     .help(scene.fieldKind == .electric ? "Ferma e toglie la carica con la sua traccia" : "Ferma e toglie la massa con la sua traccia")
                 }
                 switch particle.status {
+                case .ready:
+                    Text("Pronta: imposta i valori e premi Avvia").foregroundStyle(.secondary)
+                    Button("Avvia") { scene.startParticle() }
                 case .running: EmptyView()
                 case .paused: Text("In pausa").foregroundStyle(.secondary)
                 case .captured: Text(scene.fieldKind == .electric ? "Catturata da una carica" : "Catturata da una massa").foregroundStyle(.orange)
                 case .escaped: Text("Allontanata dalla scena").foregroundStyle(.orange)
+                case .landed: Text("Ferma sulla superficie").foregroundStyle(.orange)
                 }
-                Text("t = \(f(particle.time)) s")
+                Text("t = \(f(particle.time)) s  (1 s reale = \(f(particle.timeScale)) s)")
                 Text("|v| = \(f(particle.velocity.length)) m/s")
                 Text("|\(scene.model.fieldSymbol)| = \(f(particle.field.length)) \(scene.model.fieldUnit)")
                 Text("|F| = \(f(particle.force.length)) N")
@@ -563,7 +735,12 @@ struct AnimationDrawing {
     // MARK: Carica di prova
 
     func drawParticle(in context: inout GraphicsContext) {
-        guard let particle = scene.particle else { return }
+        guard var particle = scene.particle else { return }
+        // Prima dell'avvio la particella mostra i valori che l'utente sta impostando.
+        if particle.status == .ready {
+            particle.charge = scene.particleCoupling
+            particle.field = scene.field(at: particle.position)
+        }
         let color: Color = scene.fieldKind == .gravitational ? .orange : particle.charge >= 0 ? .red : .blue
         // Traccia, che sbiadisce verso il passato.
         let points = particle.trail.compactMap(project)
@@ -594,6 +771,17 @@ struct AnimationDrawing {
                              at: CGPoint(x: end.x + dx / norm * 9, y: end.y + dy / norm * 9))
             }
         }
+        // Prima dell'avvio: freccia della velocità iniziale (lunghezza = tratto percorso in un secondo reale).
+        if particle.status == .ready {
+            let v = scene.launchVelocity
+            let timeScale = scene.launchTimeScale(at: particle.position, speed: v.length)
+            if v.length > 1e-300, let tip = project(particle.position + v * timeScale) {
+                drawArrow(from: center, to: tip, color: .green, width: 2.5, in: &context)
+                context.draw(Text("v = \(String(format: "%.4g", v.length)) m/s")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundColor(.green),
+                             at: CGPoint(x: tip.x + 8, y: tip.y - 10), anchor: .leading)
+            }
+        }
         let radius: CGFloat = 7
         let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
         context.fill(Path(ellipseIn: rect), with: .color(color))
@@ -608,6 +796,12 @@ struct AnimationDrawing {
         let color: Color = scene.fieldKind == .gravitational ? .orange : scene.particleCharge >= 0 ? .red : .blue
         context.fill(Path(ellipseIn: CGRect(x: a.x - 6, y: a.y - 6, width: 12, height: 12)), with: .color(color.opacity(0.6)))
         drawArrow(from: a, to: b, color: .gray, width: 2, in: &context)
+        // Velocità che il lancio darebbe alla particella, accanto alla punta della freccia.
+        let speed = scene.dragLaunchVelocity(from: preview.from, to: preview.to).length
+        let label = Text("v = \(String(format: "%.4g", speed)) m/s")
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.primary)
+        context.draw(label, at: CGPoint(x: b.x + 8, y: b.y - 10), anchor: .leading)
     }
 
     private func drawArrow(from a: CGPoint, to b: CGPoint, color: Color, width: CGFloat, in context: inout GraphicsContext) {

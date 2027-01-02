@@ -4,7 +4,6 @@
 //
 
 import SwiftUI
-import AppKit
 
 #Preview("2D – piano xz con cariche su piani diversi") {
     let scene = FieldScene()
@@ -12,6 +11,50 @@ import AppKit
     scene.sources = [FieldSource(position: Vec3(x: -3, y: 0, z: 2), strength: 1e-6),
                      FieldSource(position: Vec3(x: 3, y: 4, z: -2), strength: -1e-6)]
     scene.probe = .zero
+    return FieldCanvasView(scene: scene)
+        .frame(width: 640, height: 480)
+}
+
+#Preview("2D – Terra e Luna da tabella (campo gravitazionale)") {
+    let scene = FieldScene()
+    scene.switchField(to: .gravitational)
+    let bodies = ReferenceTables.gravitationalGroups
+    scene.addReferenceBall(bodies[0].objects[3])      // Terra
+    scene.viewWidth = 1e9
+    scene.viewCenter = Vec3(x: 1.5e8, y: 0, z: 0)
+    scene.sources = [FieldSource(position: Vec3(x: 3.844e8, y: 0, z: 0), strength: bodies[1].objects[0].mass)]
+    scene.probe = Vec3(x: 1.5e8, y: 1e8, z: 0)
+    return FieldCanvasView(scene: scene)
+        .frame(width: 640, height: 480)
+}
+
+#Preview("2D – orbita circolare preparata dal calcolo") {
+    let scene = FieldScene()
+    scene.switchField(to: .gravitational)
+    scene.setUpOrbit(OrbitCalculation.standard(for: .gravitational), run: false)
+    return FieldCanvasView(scene: scene)
+        .frame(width: 640, height: 480)
+}
+
+#Preview("2D – orbita elettrone-protone preparata dal calcolo") {
+    let scene = FieldScene()
+    scene.setUpOrbit(OrbitCalculation.standard(for: .electric), run: false)
+    return FieldCanvasView(scene: scene)
+        .frame(width: 640, height: 480)
+}
+
+#Preview("2D – protone ed elettrone da tabella, vista predefinita") {
+    let scene = FieldScene()
+    scene.addReferencePoint(ReferenceTables.electricGroups[0].objects[3])
+    scene.addReferencePoint(ReferenceTables.electricGroups[0].objects[0])
+    return FieldCanvasView(scene: scene)
+        .frame(width: 640, height: 480)
+}
+
+#Preview("2D – Terra da tabella, vista adattata") {
+    let scene = FieldScene()
+    scene.switchField(to: .gravitational)
+    scene.addReferenceBall(ReferenceTables.gravitationalGroups[0].objects[3])      // Terra
     return FieldCanvasView(scene: scene)
         .frame(width: 640, height: 480)
 }
@@ -180,8 +223,8 @@ struct FieldCanvasView: View {
     /// Dati del flusso lungo le linee, riusati finché le linee non cambiano.
     @State private var flowCache = FlowCache()
 
-    private let minWorldWidth = 0.2
-    private let maxWorldWidth = 2000.0
+    private let minWorldWidth = 1e-12
+    private let maxWorldWidth = 1e12
     private let hitRadius: CGFloat = 16
     private let sourceRadius: CGFloat = 11
     /// Distanza (in punti) entro cui la sonda si aggancia all'origine.
@@ -209,7 +252,7 @@ struct FieldCanvasView: View {
                     handleRightMouse(phase, at: point, transform: transform)
                 }, onScroll: { point, delta in
                     zoom(by: delta, at: point, transform: transform)
-                })
+                }, onMultiTouch: { scene.multiTouchChanged($0) })
                 .allowsHitTesting(false)
 
                 if let probe = scene.probe {
@@ -264,7 +307,7 @@ struct FieldCanvasView: View {
         if hypot(origin.x - location.x, origin.y - location.y) <= snapRadius {
             p[transform.plane.horizontal] = 0
             p[transform.plane.vertical] = 0
-        } else if scene.snapsProbeToFigures, !NSEvent.modifierFlags.contains(.option),
+        } else if scene.snapsProbeToFigures, !scene.isPressed(.option),
                   let snapped = scene.snapToFigures(p, axis: transform.plane.normal, height: scene.probeHeight,
                                                     tolerance: 10 * transform.worldWidth / Double(transform.size.width),
                                                     focus: scene.viewCenter, extent: transform.worldWidth * 1.5) {
@@ -331,7 +374,8 @@ struct FieldCanvasView: View {
             return tracer.lines()
         }
 
-        if scene.tool != .probe, let step = snapStep(transform) {
+        // I punti di aggancio si vedono con uno strumento di inserimento attivo e mentre si sposta una carica.
+        if scene.tool != .probe || draggedID != nil, let step = snapStep(transform) {
             drawSnapGrid(step: step, in: &context, transform: transform)
         }
         drawAxes(in: &context, transform: transform)
@@ -377,6 +421,7 @@ struct FieldCanvasView: View {
         }
         animation.drawParticle(in: &context)
         animation.drawLaunchPreview(in: &context)
+        if let marker = scene.snapMarker { drawSnapMarker(marker, in: &context, transform: transform) }
     }
 
     /// Distribuzione lineare di carica: rossa se positiva, blu se negativa.
@@ -478,7 +523,19 @@ struct FieldCanvasView: View {
             }
             u += step
         }
-        context.fill(path, with: .color(.secondary.opacity(0.5)))
+        context.fill(path, with: .color(.secondary.opacity(0.7)))
+    }
+
+    /// Punto agganciato: cerchio e coordinate accanto alla carica che si sta posizionando o spostando.
+    private func drawSnapMarker(_ p: Vec3, in context: inout GraphicsContext, transform: ViewTransform) {
+        let c = transform.toScreen(p)
+        let ring = CGRect(x: c.x - 9, y: c.y - 9, width: 18, height: 18)
+        context.stroke(Path(ellipseIn: ring), with: .color(.accentColor), lineWidth: 2)
+        let h = transform.plane.horizontal, v = transform.plane.vertical
+        let label = Text("\(h.name) = \(String(format: "%.4g", p[h]))   \(v.name) = \(String(format: "%.4g", p[v])) m")
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .foregroundStyle(Color.accentColor)
+        context.draw(label, at: CGPoint(x: c.x + 14, y: c.y - 14), anchor: .leading)
     }
 
     /// Linea di campo per il punto sondato, limitata alla finestra: nil se la sonda è fuori dalla finestra
@@ -564,7 +621,7 @@ struct FieldCanvasView: View {
         // Tacche e numeri.
         func label(_ value: Double) -> Text {
             // Arrotondamento per evitare scritture tipo 0.30000000000000004.
-            Text(String(format: "%g", (value * 1e9).rounded() / 1e9))
+            Text(String(format: "%.6g", value))
                 .font(.system(size: 10).monospacedDigit())
                 .foregroundStyle(.secondary)
         }
@@ -697,7 +754,7 @@ struct FieldCanvasView: View {
                          from: gridPoint(start, transform: transform),
                          to: gridPoint(end, transform: transform),
                          ringNormal: Vec3.unit(transform.plane.normal),
-                         negative: NSEvent.modifierFlags.contains(.option),
+                         negative: scene.isPressed(.option),
                          step: snapStep(transform))
     }
 
@@ -707,7 +764,7 @@ struct FieldCanvasView: View {
                             from: gridPoint(start, transform: transform),
                             to: gridPoint(end, transform: transform),
                             normal: Vec3.unit(transform.plane.normal),
-                            negative: NSEvent.modifierFlags.contains(.option),
+                            negative: scene.isPressed(.option),
                             step: snapStep(transform))
     }
 
@@ -717,13 +774,24 @@ struct FieldCanvasView: View {
                            from: gridPoint(start, transform: transform),
                            to: gridPoint(end, transform: transform),
                            normal: Vec3.unit(transform.plane.normal),
-                           negative: NSEvent.modifierFlags.contains(.option),
+                           negative: scene.isPressed(.option),
                            step: snapStep(transform))
     }
 
     private func dragGesture(transform: ViewTransform) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
+                if !gestureActive { scene.beginSingleTouchDrag() }
+                // Gesto a più dita (spostamento o zoom) in corso: il trascinamento a un dito viene annullato.
+                if scene.multiTouchSeen {
+                    scene.draft = nil
+                    scene.draftSurface = nil
+                    scene.draftVolume = nil
+                    scene.launchPreview = nil
+                    gestureActive = true
+                    draggedID = nil
+                    return
+                }
                 if !gestureActive {
                     gestureActive = true
                     draggedID = nearestSource(to: value.startLocation, transform: transform)
@@ -731,18 +799,20 @@ struct FieldCanvasView: View {
                 if let id = draggedID,
                    let index = scene.sources.firstIndex(where: { $0.id == id }) {
                     // Click sinistro su una carica: la si trascina nel piano, mantenendo la sua coordinata normale.
-                    // L'aggancio alla griglia vale solo con gli strumenti di inserimento (con la sonda la griglia è nascosta).
-                    let p = scene.tool == .probe ? transform.toWorld(value.location, normalValue: 0)
-                                                 : gridPoint(value.location, transform: transform)
+                    // Anche lo spostamento si aggancia alla griglia (se l'aggancio è attivo), con qualunque strumento.
+                    var p = gridPoint(value.location, transform: transform)
+                    p[transform.plane.normal] = scene.sources[index].position[transform.plane.normal]
                     scene.sources[index].position[transform.plane.horizontal] = p[transform.plane.horizontal]
                     scene.sources[index].position[transform.plane.vertical] = p[transform.plane.vertical]
+                    scene.snapMarker = snapStep(transform) == nil ? nil : p
                 } else {
                     switch scene.tool {
                     case .probe:
                         // Click sinistro sullo sfondo (anche trascinando): sonda del campo.
                         scene.probe = probePoint(at: value.location, transform: transform)
                     case .positive, .negative:
-                        break
+                        // Mostra dove cadrà la carica (punto della griglia più vicino).
+                        scene.snapMarker = snapStep(transform) == nil ? nil : gridPoint(value.startLocation, transform: transform)
                     case .segment, .ring, .infiniteLine:
                         scene.draft = draftShape(from: value.startLocation, to: value.location, transform: transform)
                     case .rectangle, .disc, .sphere, .torus:
@@ -761,11 +831,13 @@ struct FieldCanvasView: View {
                 defer {
                     draggedID = nil
                     gestureActive = false
+                    scene.snapMarker = nil
                     scene.draft = nil
                     scene.draftSurface = nil
                     scene.draftVolume = nil
                     scene.launchPreview = nil
                 }
+                if scene.multiTouchSeen { return }
                 guard draggedID == nil else { return }
                 switch scene.tool {
                 case .probe:
@@ -789,7 +861,7 @@ struct FieldCanvasView: View {
                     // La carica parte dal punto del click, con la velocità data dal trascinamento.
                     let start = transform.toWorld(value.startLocation, normalValue: scene.probeHeight)
                     let end = transform.toWorld(value.location, normalValue: scene.probeHeight)
-                    scene.launchParticle(at: start, drag: end - start)
+                    scene.placeParticle(at: start, drag: end - start)
                 }
             }
     }

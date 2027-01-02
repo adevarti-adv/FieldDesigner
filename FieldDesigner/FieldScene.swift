@@ -5,6 +5,9 @@
 
 import Foundation
 import Observation
+#if os(macOS)
+import AppKit
+#endif
 
 /// Unità in cui si inseriscono e si mostrano le cariche. Internamente le cariche sono sempre in coulomb.
 enum ChargeUnit: String, Codable, CaseIterable, Identifiable {
@@ -179,7 +182,7 @@ enum EditTool: String, CaseIterable, Identifiable {
         guard kind == .gravitational else { return hint }
         switch self {
         case .positive, .negative: return "Click: inserisce la massa · Trascina una massa: la sposta"
-        case .testCharge: return "Click: posiziona la massa di prova e la lascia andare · Trascina: velocità iniziale (lunghezza = distanza percorsa in un secondo)"
+        case .testCharge: return "Click: posiziona la massa di prova (parte con Avvia) · Trascina: velocità iniziale (la lunghezza è proporzionale alla velocità, il valore compare accanto alla freccia)"
         default: return hint.replacingOccurrences(of: " · ⌥ per densità negativa", with: "")
         }
     }
@@ -199,7 +202,7 @@ enum EditTool: String, CaseIterable, Identifiable {
         case .ball: "Click sul centro e trascina fino al raggio · ⌥ per densità negativa"
         case .box: "Trascina da un angolo all'angolo opposto (la profondità è il lato minore) · ⌥ per densità negativa"
         case .torusVolume: "Click sul centro e trascina fino al raggio maggiore (il tubo è un terzo) · ⌥ per densità negativa"
-        case .testCharge: "Click: posiziona la carica di prova e la lascia andare · Trascina: velocità iniziale (lunghezza = distanza percorsa in un secondo)"
+        case .testCharge: "Click: posiziona la carica di prova (parte con Avvia) · Trascina: velocità iniziale (la lunghezza è proporzionale alla velocità, il valore compare accanto alla freccia)"
         }
     }
 }
@@ -330,6 +333,8 @@ final class FieldScene {
     var snapMode: SnapMode = .automatic
     /// Passo (in metri) usato con l'aggancio a passo fisso.
     var customSnapStep = 0.5
+    /// Punto agganciato alla griglia mentre si posiziona o si trascina una carica: serve a mostrare dove cadrà.
+    var snapMarker: Vec3?
     /// Distribuzione in corso di inserimento (anteprima mentre si trascina), non ancora nello scenario.
     var draft: LineCharge?
     /// Come `draft`, per le distribuzioni superficiali.
@@ -587,6 +592,56 @@ final class FieldScene {
     /// cioè le stesse della sezione 2D xy, invece di tutte le linee nello spazio.
     var showsPlaneLinesOnly = false
 
+    // MARK: Modificatori di tastiera (Mac) e loro equivalenti a schermo (iPad)
+
+    /// Tasti modificatori usati durante i gesti.
+    enum Modifier {
+        /// ⌥: densità negativa all'inserimento, niente aggancio alle figure.
+        case option
+        /// ⇧: sposta in verticale una carica o la sonda.
+        case shift
+        /// ⌘: in 3D, con uno strumento di inserimento, ruota la camera.
+        case command
+    }
+
+    /// Sull'iPad (senza tastiera) i modificatori sono interruttori nella barra degli strumenti.
+    var touchNegative = false
+    var touchVertical = false
+    var touchRotate = false
+    /// Vero da quando è iniziato un gesto a più dita (spostamento o zoom) fino alla fine del trascinamento a un dito
+    /// in corso: quel trascinamento va annullato.
+    @ObservationIgnored var multiTouchSeen = false
+    @ObservationIgnored var multiTouchActive = false
+
+    /// Da chiamare quando inizia o finisce un gesto a più dita.
+    func multiTouchChanged(_ active: Bool) {
+        multiTouchActive = active
+        if active { multiTouchSeen = true }
+    }
+
+    /// Da chiamare all'inizio di un trascinamento a un dito: se non c'è un gesto a più dita in corso, si riparte da zero.
+    func beginSingleTouchDrag() {
+        if !multiTouchActive { multiTouchSeen = false }
+    }
+
+    /// Vero se il modificatore è attivo: tasto premuto sul Mac, interruttore acceso sull'iPad.
+    func isPressed(_ modifier: Modifier) -> Bool {
+        #if os(macOS)
+        let flags = NSEvent.modifierFlags
+        switch modifier {
+        case .option: return flags.contains(.option)
+        case .shift: return flags.contains(.shift)
+        case .command: return flags.contains(.command)
+        }
+        #else
+        switch modifier {
+        case .option: return touchNegative
+        case .shift: return touchVertical
+        case .command: return touchRotate
+        }
+        #endif
+    }
+
     // MARK: Animazioni (non salvate su file)
 
     /// Punti che scorrono lungo le linee di campo, nel verso del campo.
@@ -600,6 +655,15 @@ final class FieldScene {
     var particleDamping = 0.0
     /// Senza inerzia: la carica segue sempre la linea di campo.
     var particleFollowsLines = false
+    /// Velocità iniziale (m/s di tempo simulato) data come modulo e direzione: in 2D un angolo nel piano di
+    /// proiezione (gradi, dall'asse orizzontale verso quello verticale, assi del mondo), in 3D azimut (da +x verso +y)
+    /// ed elevazione (da xy verso +z). I valori restano anche se il modulo è zero.
+    var particleSpeed = 0.0
+    var particlePlaneAngle = 0.0
+    var particleAzimuth = 0.0
+    var particleElevation = 0.0
+    /// Secondi simulati per secondo reale; nil = scelto automaticamente al lancio perché il moto sia ben visibile.
+    var particleTimeScaleOverride: Double?
     var particle: TestParticle?
     /// Anteprima del lancio mentre si trascina con lo strumento Carica di prova.
     var launchPreview: (from: Vec3, to: Vec3)?

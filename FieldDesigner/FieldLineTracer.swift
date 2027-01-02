@@ -41,7 +41,9 @@ nonisolated struct FieldLineTracer {
     private var planar: Bool { planeNormal != nil }
     /// Dimensione tipica della scena in metri; da essa derivano passo e raggi
     /// (i valori di riferimento valgono per 20 m).
-    var lengthScale = 20.0
+    var lengthScale = 20.0 {
+        didSet { neutralThreshold = referenceField(scale: lengthScale) * 1e-6 }
+    }
     /// Numero di linee della sorgente più intensa; le altre in proporzione all'intensità.
     /// Così il disegno non dipende dall'ordine di grandezza delle intensità (pC o C).
     var linesForLargestSource = 16
@@ -85,7 +87,7 @@ nonisolated struct FieldLineTracer {
     }
 
     /// Intensità di campo sotto cui un punto è considerato neutro (relativa alla scala delle sorgenti).
-    private let neutralThreshold: Double
+    private var neutralThreshold: Double = 0
 
     /// Carica totale della sorgente più intensa (per il filo infinito si usa la larghezza della scena come lunghezza).
     private var largestStrength: Double {
@@ -116,27 +118,34 @@ nonisolated struct FieldLineTracer {
         self.surfaceCharges = surfaceCharges
         self.volumeCharges = volumeCharges
         self.bounds = bounds
-        // Campo a 1 m dalla sorgente più intensa, come riferimento di scala.
+        neutralThreshold = referenceField(scale: lengthScale) * 1e-6
+    }
+
+    /// Campo di riferimento della scena (per la soglia di neutralità): quello della sorgente più intensa a una distanza
+    /// che vale 1 m per la scala predefinita di 20 m e cresce in proporzione alla scala. Così la soglia ha senso anche
+    /// per scene molto grandi o molto piccole (pianeti, atomi).
+    private func referenceField(scale: Double) -> Double {
+        let distance = scale / 20
         var reference = 0.0
         if let largest = sources.max(by: { abs($0.strength) < abs($1.strength) }) {
-            let probe = largest.position + Vec3(x: 1, y: 0, z: 0)
+            let probe = largest.position + Vec3(x: distance, y: 0, z: 0)
             reference = model.field(at: probe, sources: [largest]).length
         }
         for line in lineCharges {
-            let sample = line.samplePoints(count: 1, focus: .zero, extent: 1)[0].point + Vec3(x: 1, y: 0, z: 0)
+            let sample = line.samplePoints(count: 1, focus: .zero, extent: 1)[0].point + Vec3(x: distance, y: 0, z: 0)
             reference = max(reference, model.field(at: sample, lineCharges: [line]).length)
         }
         for surface in surfaceCharges {
-            let sample = surface.closestPoint(to: .zero) + surface.unitNormal
+            let sample = surface.closestPoint(to: .zero) + surface.unitNormal * distance
             reference = max(reference, model.field(at: sample, surfaceCharges: [surface]).length)
         }
         for volume in volumeCharges {
             // Campo a una distanza pari alle dimensioni tipiche del volume (nell'origine se è infinito o centrato lì).
-            let scale = max(volume.anchorPoints.map { ($0 - volume.center).length }.max() ?? 1, 1e-3)
-            let sample = volume.center + Vec3(x: scale, y: 0, z: 0) * 1.5
+            let size = max(volume.anchorPoints.map { ($0 - volume.center).length }.max() ?? 1, 1e-3)
+            let sample = volume.center + Vec3(x: size, y: 0, z: 0) * 1.5
             reference = max(reference, model.field(at: sample, volumeCharges: [volume]).length)
         }
-        neutralThreshold = max(reference * 1e-6, Double.leastNormalMagnitude)
+        return max(reference, Double.leastNormalMagnitude * 1e6)
     }
 
     /// Direzioni di partenza attorno a un punto di una distribuzione lineare, nel piano perpendicolare alla tangente

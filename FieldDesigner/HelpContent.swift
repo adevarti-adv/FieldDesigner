@@ -37,7 +37,7 @@ nonisolated enum HelpContent {
 
     static let topics: [HelpTopic] = [
         introduction, firstSteps, views, pointCharges, lineDistributions, surfaceDistributions, volumeDistributions,
-        insertion, probe, gravity, animations, editing, settings, files, physics, shortcuts, troubleshooting
+        insertion, probe, gravity, knownValues, calculations, animations, tablet, editing, settings, files, physics, shortcuts, troubleshooting
     ]
 
     // MARK: - Introduzione
@@ -61,6 +61,13 @@ nonisolated enum HelpContent {
         id: "primi-passi", title: "Primi passi", symbol: "play.circle",
         blocks: [
             .paragraph("La finestra ha tre parti: la barra laterale a sinistra, con l'elenco di tutto ciò che compone la scena; l'area di disegno al centro; la barra degli strumenti in alto, con i comandi di uso frequente. Un nuovo documento parte vuoto."),
+            .paragraph("La barra laterale è divisa in quattro schede, scelte dal selettore in alto, e ogni sezione si può chiudere o riaprire toccando la sua intestazione (sul Mac la freccia compare passandoci sopra con il mouse):"),
+            .table(header: ["Scheda", "Contenuto"], rows: [
+                ["Scena", "Cariche (o masse) puntiformi, distribuzioni lineari, superficiali e volumiche, distanza fra due sorgenti."],
+                ["Calcoli", "Tabelle di valori noti e calcolo dell'orbita circolare, con la preparazione della simulazione."],
+                ["Animazioni", "Flusso lungo le linee, carica (o massa) di prova e percorso della sonda."],
+                ["Vista", "Unità, numero di linee, aggancio alla griglia, piano di proiezione e sonda."]
+            ]),
             .heading("Una prima configurazione: il dipolo"),
             .steps([
                 "Nella barra laterale premi Aggiungi (+) e scegli Carica puntiforme > Positiva. Poi ripeti con Negativa. (Nel campo gravitazionale: Massa puntiforme > Massa.)",
@@ -235,6 +242,84 @@ nonisolated enum HelpContent {
             .note("Ogni campo conserva il proprio scenario: passando da Elettrico a Gravitazionale e tornando indietro, le cariche che avevi inserito sono ancora al loro posto. Un campo mai usato parte vuoto. Il tipo di campo viene salvato nel file di configurazione.")
         ])
 
+    // MARK: - Valori noti
+
+    static let knownValues = HelpTopic(
+        id: "valori-noti", title: "Tabelle di valori noti", symbol: "books.vertical",
+        blocks: [
+            .paragraph("Per non dover cercare a parte le costanti, il programma contiene tabelle di valori noti, in unità SI, da cui scegliere le grandezze degli elementi della simulazione: particelle, nuclei e ioni nel campo elettrico; Sole, pianeti, satelliti e alcuni oggetti comuni nel campo gravitazionale. Le tabelle cambiano con il selettore Campo."),
+            .table(header: ["Dove", "Cosa imposta"], rows: [
+                ["Icona a libri accanto al valore di una carica (o massa) puntiforme", "Carica o massa della sorgente, in C o kg, con il segno della particella (per esempio −1,602177e-19 C per l'elettrone)."],
+                ["Icona a libri sulla riga di una sfera piena", "Raggio e densità media della sfera, calcolata come carica (o massa) divisa per il volume; la vista si adatta alla sfera."],
+                ["Sezione Valori noti, Aggiungi come carica (massa) puntiforme", "Aggiunge una sorgente puntiforme con il valore scelto."],
+                ["Sezione Valori noti, Aggiungi come sfera con il suo raggio", "Aggiunge una sfera piena con il raggio e il valore scelti. Le sfere successive sono appoggiate a destra della precedente."],
+                ["Icona a libri accanto alla massa di prova", "Massa (nel campo elettrico anche la carica) della particella di prova."],
+                ["Velocità tipiche, sotto |v| nella velocità iniziale", "Modulo della velocità iniziale della particella di prova."],
+                ["Icona a libri accanto alla distanza", "Distanza fra le due sorgenti (per esempio Terra - Luna)."]
+            ]),
+            .heading("Particelle, nuclei e ioni (campo elettrico)"),
+            .table(header: ["Oggetto", "Carica (C)", "Massa (kg)", "Raggio (m)"], rows: [
+                ["Elettrone", "−1,602177e-19", "9,109384e-31", "-"],
+                ["Positrone", "1,602177e-19", "9,109384e-31", "-"],
+                ["Muone", "−1,602177e-19", "1,883532e-28", "-"],
+                ["Protone", "1,602177e-19", "1,672622e-27", "8,414e-16"],
+                ["Deuterone", "1,602177e-19", "3,343584e-27", "2,128e-15"],
+                ["Particella alfa", "3,204353e-19", "6,644657e-27", "1,679e-15"],
+                ["Nucleo di uranio 238", "1,474001e-17", "3,9522e-25", "7,44e-15"],
+                ["Ione sodio Na+", "1,602177e-19", "3,8175e-26", "1,02e-10"],
+                ["Ione cloro Cl-", "−1,602177e-19", "5,887e-26", "1,81e-10"]
+            ]),
+            .heading("Corpi celesti e oggetti (campo gravitazionale)"),
+            .table(header: ["Corpo", "Massa (kg)", "Raggio medio (m)"], rows: [
+                ["Sole", "1,98847e30", "6,957e8"],
+                ["Mercurio", "3,3011e23", "2,4397e6"],
+                ["Venere", "4,8675e24", "6,0518e6"],
+                ["Terra", "5,9722e24", "6,371e6"],
+                ["Marte", "6,4171e23", "3,3895e6"],
+                ["Giove", "1,8982e27", "6,9911e7"],
+                ["Saturno", "5,6834e26", "5,8232e7"],
+                ["Urano", "8,681e25", "2,5362e7"],
+                ["Nettuno", "1,02413e26", "2,4622e7"],
+                ["Plutone", "1,303e22", "1,1883e6"],
+                ["Luna", "7,342e22", "1,7374e6"],
+                ["Io", "8,9319e22", "1,8216e6"],
+                ["Europa", "4,7998e22", "1,5608e6"],
+                ["Ganimede", "1,4819e23", "2,6341e6"],
+                ["Callisto", "1,0759e23", "2,4103e6"],
+                ["Titano", "1,3452e23", "2,5747e6"],
+                ["Persona, automobile, ISS", "70; 1500; 4,2e5", "-"]
+            ]),
+            .bullets([
+                "Le velocità tipiche comprendono, per esempio, l'elettrone nell'atomo di idrogeno (2,18769e6 m/s) e le velocità cosmiche della Terra (prima 7,905e3 m/s, di fuga 1,1186e4 m/s). Le distanze comprendono il raggio di Bohr (5,29177e-11 m), le distanze dei pianeti dal Sole, Terra - Luna (3,844e8 m) e i raggi delle orbite della ISS e geostazionaria.",
+                "I campi numerici accettano e mostrano la notazione scientifica: 1,6e-19 oppure 1,6E-19 valgono 1,6 × 10 alla meno 19. Fuori dall'intervallo da 1e-4 a 1e7 i valori sono scritti così."
+            ]),
+            .note("Una sfera inserita da tabella ha densità uniforme pari alla media del corpo: il campo fuori dalla sfera coincide con quello di una sorgente puntiforme, dentro è quello di Gauss (g = 9,82 N/kg sulla superficie della Terra). Le dimensioni di atomi e pianeti sono molto lontane da quelle della vista iniziale: dopo l'inserimento la vista si adatta alla sfera, e il comando Reimposta vista (⌘0) torna a quella iniziale. Se cambi campo dopo aver inquadrato un pianeta, usa Reimposta vista.")
+        ])
+
+    // MARK: - Calcoli
+
+    static let calculations = HelpTopic(
+        id: "calcoli", title: "Calcoli e simulazioni preparate", symbol: "function",
+        blocks: [
+            .paragraph("La sezione Calcoli: orbita circolare della barra laterale ricava le grandezze di un'orbita circolare e prepara la simulazione corrispondente. Nel campo gravitazionale è un satellite che gira attorno a un corpo (per esempio la Terra); nel campo elettrico è una carica che gira attorno a una carica fissa di segno opposto (per esempio un elettrone attorno a un protone)."),
+            .steps([
+                "Scegli il corpo centrale: digita la massa M (o la carica Q) e, nel campo gravitazionale, il raggio R, oppure premi l'icona a libri per prendere i valori da una tabella (Terra, Sole, Giove, protone...).",
+                "Inserisci il corpo che orbita: la massa m del satellite (nel campo elettrico anche la carica q, o una particella dalla tabella).",
+                "Scegli quale grandezza conosci con il comando Dato: la quota sul suolo, il raggio dell'orbita oppure il periodo (nel campo elettrico, solo raggio o periodo), e digitane il valore. L'icona a libri propone valori tipici, come l'orbita della ISS o quella geostazionaria.",
+                "Leggi i risultati, che si aggiornano mentre digiti: velocità, periodo, raggio, velocità angolare, velocità di fuga, accelerazione e forza centripete, energia cinetica e totale.",
+                "Premi Prepara la simulazione per costruire la scena, oppure Prepara e avvia per far partire subito il moto."
+            ]),
+            .formula("v = √(μ / r)      T = 2π √(r³ / μ)      μ = G M  (gravità)      μ = k |Q q| / m  (elettrico)"),
+            .paragraph("La velocità di fuga da quel raggio vale √2 volte la velocità orbitale. L'energia totale è negativa, uguale a −½ m v²: il sistema è legato."),
+            .heading("Che cosa prepara il programma"),
+            .bullets([
+                "Sostituisce lo scenario del campo in uso con il corpo centrale al centro (una sfera piena con il raggio e la densità media del corpo, oppure una sorgente puntiforme) e il corpo che orbita, nel punto (r, 0, 0), con velocità tangente verso +y, senza attrito. L'operazione si può annullare con ⌘Z.",
+                "Adatta la vista all'orbita: piano xy, visto da +z, con il centro al centro della finestra.",
+                "Lascia la particella ferma e pronta (i valori sono nella sezione della massa o carica di prova, e si possono ancora correggere), oppure la avvia. Con Prepara e avvia, in una simulazione corretta il corpo ripassa per il punto di partenza dopo un periodo simulato T. Il pannello della particella mostra la durata di un secondo reale in secondi simulati."
+            ]),
+            .note("Se i dati non hanno senso, al posto dei risultati compare un avviso: quota o raggio tali da cadere dentro il corpo centrale, valori nulli o negativi, cariche dello stesso segno (che si respingono e non possono orbitare). Le scale molto piccole, come gli atomi, sono ammesse: il programma sceglie da solo il tempo simulato. Nel campo elettrico la simulazione non considera la radiazione dell'elettrone né la meccanica quantistica: è il modello classico di Bohr.")
+        ])
+
     // MARK: - Sonda
 
     static let probe = HelpTopic(
@@ -276,9 +361,26 @@ nonisolated enum HelpContent {
             .paragraph("Una piccola carica viene lasciata libera nel campo e si muove secondo F = qE e la legge di Newton (nel campo gravitazionale è una massa di prova, con F = mg: l'accelerazione è g qualunque sia la massa), con traccia, vettore forza F (in viola) e un pannello con tempo, velocità, campo, forza ed energia cinetica in unità SI."),
             .steps([
                 "Nella sezione Carica di prova (Massa di prova nel campo gravitazionale) imposta la carica q (con segno; non serve nel campo gravitazionale), la massa m e l'attrito.",
-                "Scegli Inserisci > Carica di prova (Massa di prova) e fai click dove vuoi posizionarla. Se trascini, la carica parte con una velocità iniziale: la lunghezza della freccia è la distanza che percorrerebbe in un secondo.",
-                "In alternativa premi Lancia dalla sonda per partire dal punto della sonda, da fermo.",
-                "Il pannello in basso a sinistra ha i comandi pausa e chiudi."
+                "Scegli Inserisci > Carica di prova (Massa di prova) e fai click dove vuoi posizionarla. La particella resta ferma e pronta: hai il tempo di impostare i valori. Se trascini, la freccia le dà una velocità iniziale proporzionale alla sua lunghezza; accanto alla freccia compare il valore in m/s.",
+                "Correggi, se serve, posizione, velocità, carica, massa e attrito nella barra laterale: la freccia verde mostra la velocità iniziale e si aggiorna mentre digiti.",
+                "Premi Avvia (nella barra laterale o nel pannello della particella) per far partire la simulazione con i valori che hai impostato.",
+                "Reset (nella barra laterale, o il pulsante con la freccia circolare nel pannello) riporta la particella alla posizione e alla velocità iniziali, ferma e pronta: puoi cambiare qualche parametro (velocità, carica, massa, attrito, posizione) e premere di nuovo Avvia. Vale in qualunque momento, anche dopo una cattura o una fuga dalla scena.",
+                "In alternativa premi Posiziona dalla sonda: la particella si mette nel punto della sonda (le cui coordinate si digitano con precisione), ferma e pronta. La velocità di default è nulla.",
+                "Il pannello in basso a sinistra ha i comandi pausa e chiudi.",
+                "Nel campo gravitazionale le sfere piene sono corpi solidi: la massa di prova che le raggiunge si ferma sulla loro superficie (il pannello indica «Ferma sulla superficie») e non le attraversa. Reset la riporta all'inizio. Una massa posta sul bordo di una sfera, anche con un click poco preciso, parte dalla superficie; una posta più in profondità l'attraversa finché non esce."
+            ]),
+            .heading("Velocità iniziale precisa"),
+            .paragraph("Nella sezione Carica di prova (Massa di prova) la voce Velocità iniziale permette di dare il valore esatto, in m/s. I valori sono legati fra loro: se ne cambi uno, gli altri si aggiornano."),
+            .table(header: ["Campo", "Significato"], rows: [
+                ["vx, vy, vz", "Componenti della velocità, in m/s. In 2D la componente perpendicolare al piano di proiezione è nulla e non si modifica."],
+                ["|v|", "Modulo della velocità. Cambiandolo si mantiene la direzione."],
+                ["Angolo (2D)", "Direzione nel piano di proiezione, in gradi, dall'asse orizzontale verso quello verticale (assi del mondo: nel piano xy dall'asse x verso y)."],
+                ["Azimut, Elevazione (3D)", "Direzione nello spazio, in gradi: l'azimut è l'angolo nel piano xy da +x verso +y, l'elevazione l'angolo sopra il piano xy."]
+            ]),
+            .bullets([
+                "La velocità impostata si usa quando premi Avvia. Con un posizionamento trascinato, nei campi compaiono i valori che il trascinamento ha dato alla particella, e li puoi poi correggere prima di avviare.",
+                "Con Tempo simulato automatico il programma sceglie quanti secondi simulati scorrono in un secondo reale, perché il moto sia ben visibile: il valore appare nel pannello della particella. Spegnendolo puoi fissare il rapporto (per esempio 1 s reale = 0,1 s simulati per vedere il moto al rallentatore). Le grandezze fisiche non cambiano: cambia solo la velocità dell'animazione.",
+                "La velocità è sempre in metri al secondo di tempo simulato, non di tempo reale."
             ]),
             .bullets([
                 "Il tempo mostrato è quello simulato: il programma lo scala per rendere il moto ben visibile (circa 2 secondi per attraversare un quarto della vista), ma le grandezze sono fisiche.",
@@ -295,7 +397,38 @@ nonisolated enum HelpContent {
                 "Solo il grafico mostra subito il campo lungo il cammino, senza muovere la sonda.",
                 "Il grafico riporta |E|, Ex, Ey o Ez (|g|, gx, gy o gz nel campo gravitazionale) in funzione della distanza lungo il cammino; con |E| si può usare la scala logaritmica."
             ]),
-            .paragraph("Il grafico mostra bene, per esempio, l'andamento 1/r² di una carica puntiforme, il campo nullo dentro un guscio sferico e il salto della componente normale attraversando una superficie carica (o massiva).")
+            .paragraph("Il grafico mostra bene, per esempio, l'andamento 1/r² di una carica puntiforme, il campo nullo dentro un guscio sferico e il salto della componente normale attraversando una superficie carica (o massiva)."),
+            .heading("Simulazioni predefinite"),
+            .paragraph("Nella scheda Animazioni il pannello Simulazioni predefinite prepara in un colpo solo la scena, la particella di prova, la velocità iniziale e la vista. Si sceglie la simulazione dall'elenco, se ne legge la descrizione (con i valori calcolati) e si preme Prepara, per modificare ancora qualche valore prima di Avvia, oppure Prepara e avvia. La scena del campo in uso viene sostituita (si può annullare con ⌘Z). Il corpo centrale resta fermo."),
+            .table(header: ["Campo", "Simulazioni"], rows: [
+                ["Elettrico", "Atomo di idrogeno nei livelli n = 1, 2 e 3; ioni He+ (n = 1 e 2) e Li2+ (n = 1): orbite circolari del modello di Bohr, con raggio n² a0/Z e velocità Z v1/n, dove a0 = 5,29177e-11 m e v1 = 2,18769e6 m/s. Diffusione di Rutherford: una particella alfa da 5 MeV contro un nucleo d'oro, con deviazione moderata, forte o quasi frontale."],
+                ["Gravitazionale", "Satellite a 400 km dalla Terra; satellite geostazionario; Luna attorno alla Terra; Terra attorno al Sole; cometa di Halley, su un'orbita ellittica con perielio e afelio; lancio verticale da terra a 10 km/s (ricade e si ferma sulla superficie) e a 11,2 km/s (supera la velocità di fuga)."]
+            ]),
+            .note("Sono modelli semplici: per gli atomi è la descrizione classica di Bohr (niente meccanica quantistica né radiazione), e l'atomo di elio neutro non c'è perché richiede due elettroni che si respingono, mentre il programma simula una sola particella di prova nel campo di sorgenti ferme. Per lo stesso motivo il rinculo del nucleo d'oro o del Sole non è simulato.")
+        ])
+
+    // MARK: - iPad
+
+    static let tablet = HelpTopic(
+        id: "ipad", title: "Uso su iPad", symbol: "ipad",
+        blocks: [
+            .paragraph("La versione per iPad ha le stesse funzioni di quella per Mac. Cambia il modo di dare i comandi che sul Mac usano il tasto destro, la rotella e i tasti modificatori, perché con il tocco non esistono."),
+            .table(header: ["Sul Mac", "Su iPad"], rows: [
+                ["Click sinistro", "Tocco con un dito (o trascinamento)."],
+                ["Tasto destro + trascinare", "Due dita che si spostano: sposta la vista."],
+                ["Rotella o trackpad", "Pizzico con due dita: zoom attorno al punto fra le dita. Con un mouse o un trackpad collegati funzionano anche la rotella e lo scorrimento."],
+                ["⌥ durante l'inserimento o il click della sonda", "Interruttore Negativa della barra degli strumenti (solo nel campo elettrico): le distribuzioni inserite hanno densità negativa."],
+                ["⇧ + trascinare", "Interruttore Quota: con l'interruttore acceso, trascinare una carica, una massa o la sonda ne cambia la quota z."],
+                ["⌘ + trascinare (3D)", "Interruttore Ruota (solo in 3D): con uno strumento di inserimento attivo, trascinare ruota la camera invece di inserire."],
+                ["Finestra della guida", "Foglio a schermo, con il pulsante Fine."]
+            ]),
+            .bullets([
+                "Se durante un trascinamento con un dito appoggi anche il secondo, il trascinamento viene annullato e inizia lo spostamento o lo zoom: niente viene inserito per errore.",
+                "Il cubo di orientamento in 3D si tocca per guardare da una faccia e si trascina per ruotare la camera.",
+                "Gli interruttori Negativa, Quota e Ruota restano accesi finché non li spegni.",
+                "I suggerimenti del mouse (tooltip) non esistono su iPad: le funzioni sono descritte in questa guida."
+            ]),
+            .note("Con una tastiera collegata le scorciatoie con il tasto ⌘ della barra degli strumenti (Annulla, Ripristina, Reimposta vista) funzionano anche su iPad. I tasti ⌥, ⇧ e ⌘ premuti durante un gesto non sono invece letti: si usano gli interruttori a schermo.")
         ])
 
     // MARK: - Modifiche
@@ -321,7 +454,7 @@ nonisolated enum HelpContent {
             .table(header: ["Voce", "Significato"], rows: [
                 ["Unità di carica (Unità di massa)", "pC, nC, µC, mC o C; nel campo gravitazionale kg, t, kt, Mt o Gt. Cambia l'unità in cui si digitano e si leggono cariche (o masse) e densità; i valori salvati restano in coulomb o in kg."],
                 ["Linee (carica maggiore)", "Numero di linee di campo per la sorgente più intensa (da 4 a 64). Le altre ne hanno in proporzione alla loro carica o massa. In 3D il numero è raddoppiato."],
-                ["Aggancio alla griglia", "Nessuno, Automatico (il passo si adatta allo zoom) oppure Passo fisso (con il passo in metri). Vale per l'inserimento e lo spostamento di cariche e masse."],
+                ["Aggancio alla griglia", "Nessuno, Automatico (il passo si adatta allo zoom) oppure Passo fisso (con il passo in metri). Vale per l'inserimento e per lo spostamento di cariche e masse, con qualunque strumento (anche con la sonda attiva). I punti di aggancio si vedono con uno strumento di inserimento attivo e mentre sposti una carica; mentre posizioni o trascini una carica compaiono un cerchio e le coordinate del punto in cui cadrà."],
                 ["Piano di proiezione", "Solo in 2D: xy, xz o yz."],
                 ["Osserva da", "Solo in 2D: il lato del piano da cui si guarda."],
                 ["Valori delle distanze sugli assi", "Solo in 3D: mostra o nasconde i valori numerici sugli assi."],

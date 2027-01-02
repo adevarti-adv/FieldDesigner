@@ -54,7 +54,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
         for source in sources {
             let r = point - source.position
             let r2 = r.lengthSquared
-            guard r2 > 1e-12 else { continue }
+            guard r2 > 1e-100 else { continue }
             let r3 = r2 * r2.squareRoot()
             total = total + r * (constant * source.strength / r3)
         }
@@ -436,7 +436,7 @@ nonisolated struct ElectricFieldModel: FieldModel {
         var total = 0.0
         for source in sources {
             let r = (p - source.position).length
-            if r > 1e-9 { total += constant * source.strength / r }
+            if r > 1e-50 { total += constant * source.strength / r }
         }
         for line in lineCharges where line.density != 0 { total += potential(at: p, of: line) }
         for surface in surfaceCharges where surface.density != 0 { total += potential(at: p, of: surface) }

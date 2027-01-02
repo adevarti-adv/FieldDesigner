@@ -8,6 +8,22 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Schede della barra laterale, per uso.
+enum SidebarTab: String, CaseIterable, Identifiable {
+    case scene, calculations, animations, view
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .scene: "Scena"
+        case .calculations: "Calcoli"
+        case .animations: "Animazioni"
+        case .view: "Vista"
+        }
+    }
+}
+
 struct ContentView: View {
     @State private var scene = FieldScene()
     @State private var isExporting = false
@@ -15,7 +31,20 @@ struct ContentView: View {
     @State private var isConfirmingClear = false
     @State private var errorMessage: String?
     @State private var demo = DemoRunner()
+    // Scheda della barra laterale e pannelli chiusi (per titolo).
+    @State private var sidebarTab = SidebarTab.scene
+    @State private var collapsedPanels: Set<String> = []
+    // Simulazione predefinita scelta, una per campo.
+    @State private var electricPresetID = SimulationPreset.electric[0].id
+    @State private var gravityPresetID = SimulationPreset.gravitational[0].id
+    // Dati del calcolo dell'orbita circolare, uno per campo.
+    @State private var gravityOrbit = OrbitCalculation.standard(for: .gravitational)
+    @State private var electricOrbit = OrbitCalculation.standard(for: .electric)
+    #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    #else
+    @State private var help = HelpPresenter.shared
+    #endif
 
     var body: some View {
         // Durante la dimostrazione animata la finestra è bloccata e sopra compare la didascalia.
@@ -53,6 +82,18 @@ struct ContentView: View {
         } message: {
             Text("Potrai recuperarle con Annulla (⌘Z).")
         }
+        #if !os(macOS)
+        .sheet(isPresented: $help.isShown) {
+            NavigationStack {
+                HelpView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Fine") { help.isShown = false }
+                        }
+                    }
+            }
+        }
+        #endif
         .alert("Errore", isPresented: Binding(get: { errorMessage != nil },
                                               set: { if !$0 { errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
@@ -78,11 +119,21 @@ struct ContentView: View {
             ParticleReadout(scene: scene)
         }
         .navigationTitle(scene.model.name)
-        .navigationSubtitle(scene.tool != .probe
-                            ? "\(scene.tool.title(for: scene.fieldKind)): \(scene.tool.hint(for: scene.fieldKind)) · \(scene.viewMode == .spatial ? "⌘ + trascina: ruota · " : "")Destro + trascina: sposta · Rotella: zoom"
-                            : scene.viewMode == .planar
-                            ? "Piano \(scene.projectionPlane.title) visto da \(scene.observerOnPositiveSide ? "+" : "−")\(scene.projectionPlane.normal.name) · Click sinistro: valore del campo · Destro + trascina: sposta · Rotella: zoom"
-                            : "Trascina: ruota · Click: sonda · Destro + trascina: sposta · Rotella: zoom · ⇧ + trascina: quota di \(scene.fieldKind == .electric ? "carica" : "massa") o sonda")
+        #if os(macOS)
+        .navigationSubtitle(interactionHint)
+        #else
+        // Prima di iOS 26 non esiste il sottotitolo della barra: il suggerimento sta in una riga sopra l'area di disegno.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Text(interactionHint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(.bar)
+        }
+        #endif
         .toolbar {
             ToolbarItem {
                 Picker("Campo", selection: Binding(get: { scene.fieldKind }, set: { scene.switchField(to: $0) })) {
@@ -152,6 +203,27 @@ struct ContentView: View {
                 }
                 .help("Scegli l'elemento da inserire con il click sinistro (disattiva la sonda)")
             }
+            #if !os(macOS)
+            // Sull'iPad i tasti modificatori della tastiera sono interruttori a schermo.
+            ToolbarItemGroup {
+                if scene.fieldKind == .electric {
+                    Toggle(isOn: $scene.touchNegative) {
+                        Label("Negativa", systemImage: "minus.circle")
+                    }
+                    .toggleStyle(.button)
+                }
+                Toggle(isOn: $scene.touchVertical) {
+                    Label("Quota", systemImage: "arrow.up.and.down")
+                }
+                .toggleStyle(.button)
+                if scene.viewMode == .spatial {
+                    Toggle(isOn: $scene.touchRotate) {
+                        Label("Ruota", systemImage: "rotate.3d")
+                    }
+                    .toggleStyle(.button)
+                }
+            }
+            #endif
             ToolbarItemGroup {
                 Button {
                     scene.undo()
@@ -192,7 +264,7 @@ struct ContentView: View {
                 .keyboardShortcut("0", modifiers: .command)
                 .help("Reimposta zoom, posizione e camera (⌘0)")
                 Button {
-                    openWindow(id: HelpWindow.id)
+                    showHelp()
                 } label: {
                     Label("Guida", systemImage: "questionmark.circle")
                 }
@@ -207,12 +279,174 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Simulazioni predefinite
+
+    private var presetPanel: some View {
+        let kind = scene.fieldKind
+        let presets = SimulationPreset.presets(for: kind)
+        let selection = kind == .electric ? $electricPresetID : $gravityPresetID
+        let preset = presets.first { $0.id == selection.wrappedValue } ?? presets[0]
+        return panel(.animations, "Simulazioni predefinite") {
+            Picker("Simulazione", selection: selection) {
+                ForEach(presets) { Text($0.title).tag($0.id) }
+            }
+            Text(preset.summary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Prepara") { scene.setUp(preset.setup, run: false) }
+                    .help("Sostituisce lo scenario di questo campo con la simulazione, pronta per Avvia (si può annullare con ⌘Z)")
+                Button("Prepara e avvia") { scene.setUp(preset.setup, run: true) }
+            }
+        }
+    }
+
+    // MARK: - Calcoli: orbita circolare
+
+    private var orbit: Binding<OrbitCalculation> {
+        scene.fieldKind == .electric ? $electricOrbit : $gravityOrbit
+    }
+
+    /// Valori tipici della grandezza data nel calcolo dell'orbita.
+    private func orbitTypicalValues(for given: OrbitCalculation.Given) -> [ReferenceQuantity] {
+        guard scene.fieldKind == .gravitational else { return [] }
+        switch given {
+        case .altitude:
+            return [ReferenceQuantity("ISS", 4.08e5), ReferenceQuantity("Satelliti GPS", 2.02e7),
+                    ReferenceQuantity("Orbita geostazionaria", 3.5786e7), ReferenceQuantity("Luna", 3.763e8)]
+        case .radius:
+            return [ReferenceQuantity("Orbita radente alla Terra", 6.371e6),
+                    ReferenceQuantity("Orbita geostazionaria", 4.2164e7), ReferenceQuantity("Luna", 3.844e8)]
+        case .period:
+            return [ReferenceQuantity("90 minuti", 5400), ReferenceQuantity("Giorno siderale", 86164.1),
+                    ReferenceQuantity("Mese siderale (Luna)", 2.3606e6)]
+        }
+    }
+
+    private var orbitSection: some View {
+        let kind = scene.fieldKind
+        let electric = kind == .electric
+        let calculation = orbit
+        return panel(.calculations, "Calcoli: orbita circolare") {
+            Text(electric ? "Velocità e periodo di una carica che gira attorno a una carica fissa di segno opposto. Poi il programma prepara la simulazione."
+                          : "Velocità e periodo di un satellite che gira attorno a un corpo, a una data quota. Poi il programma prepara la simulazione.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(electric ? "Carica centrale" : "Corpo centrale").font(.subheadline.weight(.semibold))
+            HStack {
+                numberField(electric ? "Q" : "M", value: calculation.centralStrength, unit: electric ? "C" : "kg")
+                objectMenu(ReferenceTables.groups(for: kind), help: "Valori noti del corpo centrale") { object in
+                    calculation.centralStrength.wrappedValue = object.strength(for: kind)
+                    calculation.centralRadius.wrappedValue = object.radius ?? 0
+                }
+            }
+            if !electric {
+                numberField("R", value: calculation.centralRadius, unit: "m")
+            }
+            Text(electric ? "Carica che orbita" : "Satellite").font(.subheadline.weight(.semibold))
+            HStack {
+                numberField("m", value: calculation.orbiterMass, unit: "kg")
+                if electric {
+                    objectMenu(ReferenceTables.groups(for: kind), help: "Carica e massa di una particella nota") { object in
+                        calculation.orbiterMass.wrappedValue = object.mass
+                        calculation.orbiterCharge.wrappedValue = object.charge
+                    }
+                }
+            }
+            if electric {
+                numberField("q", value: calculation.orbiterCharge, unit: "C")
+            }
+            Picker("Dato", selection: calculation.given) {
+                ForEach(calculation.wrappedValue.availableGivens) { Text($0.title).tag($0) }
+            }
+            let given = calculation.wrappedValue.availableGivens.contains(calculation.wrappedValue.given)
+                ? calculation.wrappedValue.given : .radius
+            HStack {
+                numberField(given == .period ? "T" : given == .altitude ? "h" : "r", value: calculation.value,
+                            unit: given.unit)
+                let typical = orbitTypicalValues(for: given)
+                if !typical.isEmpty {
+                    quantityMenu(typical, unit: given.unit, help: "Valori tipici") { calculation.value.wrappedValue = $0 }
+                }
+            }
+            switch calculation.wrappedValue.solve() {
+            case .failure(let problem):
+                Text(problem.message).font(.callout).foregroundStyle(.orange)
+            case .success(let result):
+                let format = SmartNumberFormat()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Velocità: \(format.format(result.speed)) m/s (\(format.format(result.speed * 3.6)) km/h)")
+                        .fontWeight(.semibold)
+                    Text("Periodo: \(durationText(result.period)) (\(format.format(result.period)) s)")
+                    Text("Raggio dell'orbita: \(format.format(result.radius)) m")
+                    if !electric { Text("Quota sul suolo: \(format.format(result.altitude)) m") }
+                    Text("Velocità angolare: \(format.format(result.angularSpeed)) rad/s")
+                    Text("\(electric ? "Velocità di liberazione" : "Velocità di fuga") da qui: \(format.format(result.escapeSpeed)) m/s")
+                    Text("Accelerazione centripeta: \(format.format(result.acceleration)) m/s²")
+                    Text("Forza centripeta: \(format.format(result.force)) N")
+                    Text("Energia cinetica: \(format.format(result.kineticEnergy)) J")
+                    Text("Energia totale: \(format.format(result.totalEnergy)) J")
+                }
+                .font(.caption.monospacedDigit())
+                .textSelection(.enabled)
+                HStack {
+                    Button("Prepara la simulazione") { scene.setUpOrbit(calculation.wrappedValue, run: false); sidebarTab = .animations }
+                        .help("Sostituisce lo scenario di questo campo con il corpo centrale e il corpo in orbita, pronto per Avvia (si può annullare con ⌘Z)")
+                    Button("Prepara e avvia") { scene.setUpOrbit(calculation.wrappedValue, run: true); sidebarTab = .animations }
+                }
+            }
+        }
+    }
+
+    /// Testo di una voce delle tabelle di valori noti: nome, carica o massa e, se noto, il raggio.
+    private func objectLabel(_ object: ReferenceObject) -> String {
+        let format = SmartNumberFormat()
+        let unit = scene.fieldKind == .electric ? "C" : "kg"
+        var text = "\(object.name): \(format.format(object.strength(for: scene.fieldKind))) \(unit)"
+        if let radius = object.radius { text += ", R = \(format.format(radius)) m" }
+        return text
+    }
+
+    /// Menu a tendina con una tabella di valori noti, a gruppi; `action` riceve la voce scelta.
+    private func objectMenu(_ groups: [ReferenceGroup], help: String,
+                            action: @escaping (ReferenceObject) -> Void) -> some View {
+        Menu {
+            ForEach(groups) { group in
+                Section(group.title) {
+                    ForEach(group.objects) { object in
+                        Button(objectLabel(object)) { action(object) }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "books.vertical")
+        }
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(help)
+    }
+
+    /// Menu a tendina con velocità o distanze tipiche; `action` riceve il valore in unità SI.
+    private func quantityMenu(_ items: [ReferenceQuantity], unit: String, help: String,
+                              action: @escaping (Double) -> Void) -> some View {
+        Menu {
+            ForEach(items) { item in
+                Button("\(item.name): \(SmartNumberFormat().format(item.value)) \(unit)") { action(item.value) }
+            }
+        } label: {
+            Image(systemName: "books.vertical")
+        }
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(help)
+    }
+
     /// Campo numerico compatto per una coordinata, con la sua unità (m o °).
     private func coordinateField(_ label: String, _ value: Binding<Double>, unit: String) -> some View {
         HStack(spacing: 2) {
             Text(label)
                 .foregroundStyle(.secondary)
-            TextField(label, value: value, format: .number.precision(.significantDigits(1...6)))
+            TextField(label, value: value, format: SmartNumberFormat())
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.trailing)
                 .frame(minWidth: 38)
@@ -314,10 +548,23 @@ struct ContentView: View {
                 })
     }
 
+    /// Pannello a scomparsa della barra laterale: compare solo nella sua scheda e si chiude toccando l'intestazione.
+    @ViewBuilder
+    private func panel<Content: View>(_ tab: SidebarTab, _ title: String,
+                                      @ViewBuilder content: () -> Content) -> some View {
+        if sidebarTab == tab {
+            Section(title, isExpanded: Binding(
+                get: { !collapsedPanels.contains(title) },
+                set: { if $0 { collapsedPanels.remove(title) } else { collapsedPanels.insert(title) } })) {
+                content()
+            }
+        }
+    }
+
     private var sidebar: some View {
         @Bindable var scene = scene
         return List {
-            Section("Sorgenti") {
+            panel(.scene, "Sorgenti") {
                 Picker("Coordinate", selection: $scene.usesRadialCoordinates) {
                     Text("Cartesiane").tag(false)
                     Text(scene.viewMode == .planar ? "Polari (r, θ) nel piano \(scene.projectionPlane.title)"
@@ -339,7 +586,7 @@ struct ContentView: View {
                             // Valore qualsiasi (anche decimale o negativo) nell'unità scelta; salvato in C.
                             let scaled = scaledBinding($source.strength, unit: scene.chargeUnit)
                             TextField(scene.model.sourceName, value: scaled,
-                                      format: .number.precision(.significantDigits(1...6)))
+                                      format: SmartNumberFormat())
                                 .textFieldStyle(.roundedBorder)
                                 .multilineTextAlignment(.trailing)
                                 .frame(minWidth: 60)
@@ -347,6 +594,12 @@ struct ContentView: View {
                                 .foregroundStyle(.secondary)
                             Stepper("", value: scaled, step: 1)
                                 .labelsHidden()
+                            objectMenu(ReferenceTables.groups(for: scene.fieldKind),
+                                       help: scene.fieldKind == .electric
+                                       ? "Carica di una particella o di uno ione noti"
+                                       : "Massa di un corpo celeste o di un oggetto noti") { object in
+                                $source.strength.wrappedValue = object.strength(for: scene.fieldKind)
+                            }
                             Toggle("Attiva", isOn: $source.isEnabled)
                                 .labelsHidden()
                                 .toggleStyle(.switch)
@@ -364,7 +617,7 @@ struct ContentView: View {
                 }
                 .onDelete { scene.sources.remove(atOffsets: $0) }
             }
-            Section("Distribuzioni lineari") {
+            panel(.scene, "Distribuzioni lineari") {
                 if scene.lineCharges.isEmpty {
                     Text("Nessuna distribuzione: usa il menu + (Aggiungi)")
                         .font(.callout)
@@ -392,7 +645,7 @@ struct ContentView: View {
                         HStack {
                             Text("λ")
                             TextField("Densità", value: scaledBinding($line.density, unit: scene.chargeUnit),
-                                      format: .number.precision(.significantDigits(1...6)))
+                                      format: SmartNumberFormat())
                                 .textFieldStyle(.roundedBorder)
                                 .multilineTextAlignment(.trailing)
                                 .frame(minWidth: 60)
@@ -418,7 +671,7 @@ struct ContentView: View {
                 }
                 .onDelete { scene.lineCharges.remove(atOffsets: $0) }
             }
-            Section("Distribuzioni superficiali") {
+            panel(.scene, "Distribuzioni superficiali") {
                 if scene.surfaceCharges.isEmpty {
                     Text("Nessuna distribuzione: usa il menu + (Aggiungi)")
                         .font(.callout)
@@ -444,7 +697,7 @@ struct ContentView: View {
                         HStack {
                             Text("σ")
                             TextField("Densità", value: scaledBinding($surface.density, unit: scene.chargeUnit),
-                                      format: .number.precision(.significantDigits(1...6)))
+                                      format: SmartNumberFormat())
                                 .textFieldStyle(.roundedBorder)
                                 .multilineTextAlignment(.trailing)
                                 .frame(minWidth: 60)
@@ -492,7 +745,7 @@ struct ContentView: View {
                 }
                 .onDelete { scene.surfaceCharges.remove(atOffsets: $0) }
             }
-            Section("Distribuzioni volumiche") {
+            panel(.scene, "Distribuzioni volumiche") {
                 if scene.volumeCharges.isEmpty {
                     Text("Nessuna distribuzione: usa il menu + (Aggiungi)")
                         .font(.callout)
@@ -506,6 +759,13 @@ struct ContentView: View {
                                 .frame(width: 10, height: 10)
                             Text(volume.shape.title)
                             Spacer()
+                            if volume.shape == .ball {
+                                let ballID = volume.id
+                                objectMenu(ReferenceTables.objectsWithRadius(for: scene.fieldKind),
+                                           help: "Raggio e densità media di un corpo noto (la vista si adatta alla sfera)") { object in
+                                    scene.applyReference(object, toBall: ballID)
+                                }
+                            }
                             Toggle("Attiva", isOn: $volume.isEnabled)
                                 .labelsHidden()
                                 .toggleStyle(.switch)
@@ -518,7 +778,7 @@ struct ContentView: View {
                         HStack {
                             Text("ρ")
                             TextField("Densità", value: scaledBinding($volume.density, unit: scene.chargeUnit),
-                                      format: .number.precision(.significantDigits(1...6)))
+                                      format: SmartNumberFormat())
                                 .textFieldStyle(.roundedBorder)
                                 .multilineTextAlignment(.trailing)
                                 .frame(minWidth: 60)
@@ -568,14 +828,40 @@ struct ContentView: View {
                 }
                 .onDelete { scene.volumeCharges.remove(atOffsets: $0) }
             }
-            Section("Distanza fra le \(scene.sourcePlural)") {
+            panel(.calculations, "Valori noti") {
+                Menu(scene.fieldKind == .electric ? "Aggiungi una particella come carica puntiforme"
+                                                   : "Aggiungi un corpo come massa puntiforme") {
+                    ForEach(ReferenceTables.groups(for: scene.fieldKind)) { group in
+                        Section(group.title) {
+                            ForEach(group.objects) { object in
+                                Button(objectLabel(object)) { scene.addReferencePoint(object) }
+                            }
+                        }
+                    }
+                }
+                Menu(scene.fieldKind == .electric ? "Aggiungi una particella come sfera con il suo raggio"
+                                                   : "Aggiungi un corpo come sfera con il suo raggio") {
+                    ForEach(ReferenceTables.objectsWithRadius(for: scene.fieldKind)) { group in
+                        Section(group.title) {
+                            ForEach(group.objects) { object in
+                                Button(objectLabel(object)) { scene.addReferenceBall(object) }
+                            }
+                        }
+                    }
+                }
+                Text("Le sfere hanno densità uniforme pari alla media del corpo. Le dimensioni possono essere molto diverse da quelle della vista iniziale: dopo l'inserimento la vista si adatta alla sfera. Con ⌘0 (Reimposta vista) si torna alla vista iniziale.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            orbitSection
+            panel(.scene, "Distanza fra le \(scene.sourcePlural)") {
                 if scene.separation != nil {
                     let distance = Binding(get: { scene.separation ?? 0 },
                                            set: { scene.setSeparation($0) })
                     HStack {
                         Text("d")
                         TextField("Distanza", value: distance,
-                                  format: .number.precision(.significantDigits(1...6)))
+                                  format: SmartNumberFormat())
                             .textFieldStyle(.roundedBorder)
                             .multilineTextAlignment(.trailing)
                             .frame(minWidth: 60)
@@ -583,6 +869,8 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                         Stepper("", value: distance, step: 0.5)
                             .labelsHidden()
+                        quantityMenu(ReferenceTables.distances(for: scene.fieldKind), unit: "m",
+                                     help: "Distanze tipiche") { scene.setSeparation($0) }
                     }
                 } else {
                     Text("Disponibile quando ci sono esattamente due \(scene.sourcePlural)")
@@ -590,7 +878,7 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Section("Unità e disegno") {
+            panel(.view, "Unità e disegno") {
                 Picker(scene.fieldKind == .electric ? "Unità di carica" : "Unità di massa", selection: $scene.chargeUnit) {
                     ForEach(ChargeUnit.allCases) { Text($0.symbol(for: scene.fieldKind)).tag($0) }
                 }
@@ -604,7 +892,7 @@ struct ContentView: View {
                     HStack {
                         Text("Passo")
                         TextField("Passo", value: $scene.customSnapStep,
-                                  format: .number.precision(.significantDigits(1...6)))
+                                  format: SmartNumberFormat())
                             .textFieldStyle(.roundedBorder)
                             .multilineTextAlignment(.trailing)
                             .frame(minWidth: 50)
@@ -636,7 +924,7 @@ struct ContentView: View {
                         .help("Mostra solo le linee di campo che giacciono nel piano z = quota della sonda: sono quelle della sezione 2D xy")
                 }
             }
-            Section("Sonda") {
+            panel(.view, "Sonda") {
                 Toggle("Aggancia la sonda alle figure", isOn: $scene.snapsProbeToFigures)
                     .help("Il click vicino al bordo di una superficie o di un volume porta la sonda sul bordo (⌥ + click per non agganciare)")
                 // Coordinata normale al piano su cui il click posiziona la sonda.
@@ -644,7 +932,7 @@ struct ContentView: View {
                 HStack {
                     Text("Click sul piano \(normalName) =")
                     TextField(normalName, value: $scene.probeHeight,
-                              format: .number.precision(.significantDigits(1...6)))
+                              format: SmartNumberFormat())
                         .textFieldStyle(.roundedBorder)
                         .multilineTextAlignment(.trailing)
                         .frame(minWidth: 50)
@@ -664,21 +952,22 @@ struct ContentView: View {
                     scene.probe = .zero
                 }
             }
-            Section("Animazioni: flusso lungo le linee") {
+            presetPanel
+            panel(.animations, "Animazioni: flusso lungo le linee") {
                 Toggle("Punti che scorrono lungo le linee", isOn: $scene.showsFlow)
                     .help("Piccoli punti si muovono lungo le linee di campo, nel verso del campo")
                 Toggle("Velocità dipendente da |E|", isOn: $scene.flowFieldDependent)
                     .disabled(!scene.showsFlow)
                     .help("I punti vanno più veloci dove il campo è più intenso (proporzionale alla radice di |E|) e si addensano dove è debole")
             }
-            Section(scene.fieldKind == .electric ? "Animazioni: carica di prova" : "Animazioni: massa di prova") {
+            panel(.animations, scene.fieldKind == .electric ? "Animazioni: carica di prova" : "Animazioni: massa di prova") {
                 // Valore e segno della carica nell'unità scelta; massa in kg; attrito in 1/s.
                 // Nel campo gravitazionale l'accelerazione non dipende dalla massa: non serve la carica.
                 if scene.fieldKind == .electric {
                     HStack {
                         Text("q")
                         TextField("Carica", value: scaledBinding($scene.particleCharge, unit: scene.chargeUnit),
-                                  format: .number.precision(.significantDigits(1...6)))
+                                  format: SmartNumberFormat())
                             .textFieldStyle(.roundedBorder)
                             .multilineTextAlignment(.trailing)
                             .frame(minWidth: 60)
@@ -687,12 +976,23 @@ struct ContentView: View {
                 }
                 HStack {
                     Text("m")
-                    TextField("Massa", value: $scene.particleMass, format: .number.precision(.significantDigits(1...6)))
+                    TextField("Massa", value: $scene.particleMass, format: SmartNumberFormat())
                         .textFieldStyle(.roundedBorder)
                         .multilineTextAlignment(.trailing)
                         .frame(minWidth: 60)
                     Text("kg").foregroundStyle(.secondary)
+                    objectMenu(ReferenceTables.groups(for: scene.fieldKind),
+                               help: scene.fieldKind == .electric ? "Carica e massa di una particella nota"
+                                                                   : "Massa di un corpo noto") { object in
+                        scene.particleMass = object.mass
+                        if scene.fieldKind == .electric { scene.particleCharge = object.charge }
+                    }
                 }
+                // Velocità iniziale precisa: componenti, modulo e direzione (valgono per "Lancia dalla sonda";
+                // dopo un lancio trascinato vi compaiono i valori usati).
+                particlePositionFields
+                Text("Velocità iniziale").font(.subheadline.weight(.semibold))
+                velocityFields
                 HStack {
                     Text("Attrito")
                     Slider(value: $scene.particleDamping, in: 0...3)
@@ -704,18 +1004,26 @@ struct ContentView: View {
                 Toggle("Segue le linee di campo (senza inerzia)", isOn: $scene.particleFollowsLines)
                     .help("La \(scene.fieldKind == .electric ? "carica" : "massa") si muove sempre lungo la linea di campo, a velocità costante: la traccia coincide con la linea. Altrimenti si muove per inerzia, secondo \(scene.fieldKind == .electric ? "F = qE" : "F = mg")")
                 HStack {
-                    Button("Lancia dalla sonda") {
-                        if let probe = scene.probe { scene.launchParticle(at: probe, drag: .zero) }
+                    Button("Posiziona dalla sonda") {
+                        if let probe = scene.probe { scene.placeParticle(at: probe) }
                     }
                     .disabled(scene.probe == nil)
+                    .help("Mette la particella nel punto della sonda, ferma: poi imposti i valori e premi Avvia")
+                    Button("Avvia") { scene.startParticle() }
+                        .disabled(scene.particle?.status != .ready)
+                        .help("Avvia il moto con i valori impostati")
+                    Button("Reset") { scene.resetParticle() }
+                        .disabled(scene.particle == nil || scene.particle?.status == .ready)
+                        .help("Riporta la particella alla posizione e alla velocità iniziali: poi puoi cambiare i parametri e riavviare")
                     Button("Ferma") { scene.stopParticle() }
                         .disabled(scene.particle == nil)
                 }
-                Text("Oppure scegli Inserisci > \(scene.fieldKind == .electric ? "Carica" : "Massa") di prova: click per posizionarla, trascina per darle la velocità iniziale.")
+                timeScaleFields
+                Text("Oppure scegli Inserisci > \(scene.fieldKind == .electric ? "Carica" : "Massa") di prova: click per posizionarla, trascina per darle la velocità iniziale. La particella resta ferma finché non premi Avvia, così hai il tempo di impostare i valori.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Section("Animazioni: percorso della sonda") {
+            panel(.animations, "Animazioni: percorso della sonda") {
                 Picker("Percorso", selection: $scene.probePath.kind) {
                     ForEach(ProbePath.Kind.allCases) { Text($0.title).tag($0) }
                 }
@@ -745,6 +1053,17 @@ struct ContentView: View {
                     }
                 }
             }
+        }
+        // Le zone della barra laterale sono raggruppate in schede per uso.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Picker("Zona", selection: $sidebarTab) {
+                ForEach(SidebarTab.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.bar)
         }
         .onChange(of: scene.configuration) { old, new in
             scene.configurationDidChange(from: old, to: new)
@@ -815,6 +1134,105 @@ struct ContentView: View {
                     p[keyPath: keyPath] = newValue
                     scene.probe = p
                 })
+    }
+
+    /// Suggerimento sull'uso dell'area di disegno, adattato alla piattaforma (mouse e tastiera oppure tocco).
+    private var interactionHint: String {
+        platformText(scene.tool != .probe
+                            ? "\(scene.tool.title(for: scene.fieldKind)): \(scene.tool.hint(for: scene.fieldKind)) · \(scene.viewMode == .spatial ? "⌘ + trascina: ruota · " : "")Destro + trascina: sposta · Rotella: zoom"
+                            : scene.viewMode == .planar
+                            ? "Piano \(scene.projectionPlane.title) visto da \(scene.observerOnPositiveSide ? "+" : "−")\(scene.projectionPlane.normal.name) · Click sinistro: valore del campo · Destro + trascina: sposta · Rotella: zoom"
+                            : "Trascina: ruota · Click: sonda · Destro + trascina: sposta · Rotella: zoom · ⇧ + trascina: quota di \(scene.fieldKind == .electric ? "carica" : "massa") o sonda")
+    }
+
+    // MARK: - Velocità iniziale della particella di prova
+
+    private func numberField(_ label: String, value: Binding<Double>, unit: String, disabled: Bool = false) -> some View {
+        HStack {
+            Text(label).frame(minWidth: 44, alignment: .leading)
+            TextField(label, value: value, format: SmartNumberFormat())
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .frame(minWidth: 60)
+            Text(unit).foregroundStyle(.secondary)
+        }
+        .disabled(disabled)
+    }
+
+    /// Posizione della particella pronta (non ancora avviata): modificabile con precisione.
+    @ViewBuilder
+    private var particlePositionFields: some View {
+        if let particle = scene.particle, particle.status == .ready {
+            Text("Posizione di partenza").font(.subheadline.weight(.semibold))
+            let planar = scene.viewMode == .planar
+            ForEach([Axis.x, .y, .z], id: \.self) { axis in
+                numberField(axis.name, value: Binding(
+                    get: { scene.particle?.position[axis] ?? 0 },
+                    set: { value in
+                        guard var p = scene.particle, p.status == .ready else { return }
+                        p.position[axis] = value
+                        p.trail = [p.position]
+                        p.field = scene.field(at: p.position)
+                        scene.particle = p
+                    }), unit: "m", disabled: planar && scene.projectionPlane.normal == axis)
+            }
+        }
+    }
+
+    /// Componenti, modulo e direzione della velocità iniziale (m/s). Sono legati fra loro: cambiarne uno aggiorna gli altri.
+    @ViewBuilder
+    private var velocityFields: some View {
+        let planar = scene.viewMode == .planar
+        let plane = scene.projectionPlane
+        let component = { (axis: Axis) -> Binding<Double> in
+            Binding(get: { scene.launchVelocity[axis] },
+                    set: { value in
+                        var v = scene.launchVelocity
+                        v[axis] = value
+                        scene.setLaunchVelocity(v)
+                    })
+        }
+        numberField("vx", value: component(.x), unit: "m/s", disabled: planar && plane.normal == .x)
+        numberField("vy", value: component(.y), unit: "m/s", disabled: planar && plane.normal == .y)
+        numberField("vz", value: component(.z), unit: "m/s", disabled: planar && plane.normal == .z)
+        numberField("|v|", value: $scene.particleSpeed, unit: "m/s")
+        Menu("Velocità tipiche") {
+            ForEach(ReferenceTables.velocities(for: scene.fieldKind)) { item in
+                Button("\(item.name): \(SmartNumberFormat().format(item.value)) m/s") { scene.particleSpeed = item.value }
+            }
+        }
+        if planar {
+            numberField("Angolo", value: $scene.particlePlaneAngle, unit: "°")
+            Text("Angolo nel piano \(plane.title), dall'asse \(plane.horizontal.name) verso l'asse \(plane.vertical.name) (assi del mondo). La componente perpendicolare al piano è nulla.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            numberField("Azimut", value: $scene.particleAzimuth, unit: "°")
+            numberField("Elevaz.", value: $scene.particleElevation, unit: "°")
+            Text("Azimut: angolo nel piano xy da +x verso +y. Elevazione: angolo sopra il piano xy.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// Velocità del tempo simulato rispetto a quello reale.
+    @ViewBuilder
+    private var timeScaleFields: some View {
+        Toggle("Tempo simulato automatico", isOn: Binding(
+            get: { scene.particleTimeScaleOverride == nil },
+            set: { scene.particleTimeScaleOverride = $0 ? nil : max(scene.particle?.timeScale ?? 1, 1e-9) }))
+            .help("Se attivo, la velocità con cui scorre il tempo simulato è scelta al lancio perché il moto sia ben visibile")
+        if let value = scene.particleTimeScaleOverride {
+            numberField("1 s reale =", value: Binding(get: { value }, set: { scene.particleTimeScaleOverride = max($0, 1e-30) }),
+                        unit: "s sim.")
+        }
+    }
+
+    /// Apre la guida: finestra sul Mac, foglio sull'iPad.
+    private func showHelp() {
+        #if os(macOS)
+        openWindow(id: HelpWindow.id)
+        #else
+        help.isShown = true
+        #endif
     }
 
     /// Binding che mostra in `unit` un valore memorizzato in coulomb.

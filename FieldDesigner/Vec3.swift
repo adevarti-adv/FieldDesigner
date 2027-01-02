@@ -62,7 +62,7 @@ nonisolated enum Axis: Int, CaseIterable, Hashable {
 
 /// Numero in forma compatta per etichette (senza code tipo 0.30000000000000004).
 func compactNumber(_ value: Double) -> String {
-    String(format: "%g", (value * 1e9).rounded() / 1e9)
+    String(format: "%.6g", value)
 }
 
 nonisolated extension Vec3 {

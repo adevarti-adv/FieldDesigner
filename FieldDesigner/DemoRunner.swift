@@ -305,7 +305,7 @@ struct DemoOverlay: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            Text(demo.text)
+            Text(platformText(demo.text))
                 .fixedSize(horizontal: false, vertical: true)
             ProgressView(value: Double(demo.stepNumber), total: Double(demo.stepCount))
             HStack {

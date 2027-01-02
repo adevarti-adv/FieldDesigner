@@ -4,7 +4,14 @@
 //
 
 import SwiftUI
-import AppKit
+
+#Preview("3D – orbita elettrone-protone preparata dal calcolo") {
+    let scene = FieldScene()
+    scene.viewMode = .spatial
+    scene.setUpOrbit(OrbitCalculation.standard(for: .electric), run: false)
+    return FieldCanvas3DView(scene: scene)
+        .frame(width: 640, height: 480)
+}
 
 #Preview("3D – dipolo con una carica sollevata") {
     let scene = FieldScene()
@@ -133,6 +140,8 @@ struct FieldCanvas3DView: View {
         case probeHorizontal
         /// Inserimento di una carica o distribuzione con lo strumento attivo (la camera non ruota).
         case create
+        /// Un gesto a più dita ha preso il posto del trascinamento: non si fa più nulla fino al rilascio.
+        case cancelled
     }
 
     @State private var dragMode: DragMode?
@@ -151,8 +160,8 @@ struct FieldCanvas3DView: View {
     /// Dati del flusso lungo le linee, riusati finché le linee non cambiano.
     @State private var flowCache = FlowCache()
 
-    private let minDistance = 0.05
-    private let maxDistance = 1000.0
+    private let minDistance = 1e-12
+    private let maxDistance = 1e12
     private let orbitSpeed = 0.008
     /// Spostamento (in punti) oltre il quale il click sullo sfondo diventa una rotazione.
     private let clickThreshold: CGFloat = 4
@@ -182,7 +191,7 @@ struct FieldCanvas3DView: View {
                     handleRightMouse(phase, at: point, camera: camera)
                 }, onScroll: { point, delta in
                     zoom(by: delta, at: point, viewSize: geometry.size)
-                })
+                }, onMultiTouch: { scene.multiTouchChanged($0) })
                 .allowsHitTesting(false)
 
                 // Cubo di orientamento in alto a sinistra: un clic su una faccia gira la camera su quella direzione.
@@ -245,13 +254,23 @@ struct FieldCanvas3DView: View {
     private func dragGesture(camera: Camera3D) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
+                if dragMode == nil { scene.beginSingleTouchDrag() }
+                // Gesto a più dita (spostamento o zoom) in corso: il trascinamento a un dito viene annullato.
+                if scene.multiTouchSeen {
+                    scene.draft = nil
+                    scene.draftSurface = nil
+                    scene.draftVolume = nil
+                    scene.launchPreview = nil
+                    dragMode = .cancelled
+                    return
+                }
                 if dragMode == nil {
                     viewAnimation?.cancel()
                     lastDragPoint = value.startLocation
                     if let id = nearestSource(to: value.startLocation, camera: camera) {
-                        dragMode = .source(id, vertical: NSEvent.modifierFlags.contains(.shift))
+                        dragMode = .source(id, vertical: scene.isPressed(.shift))
                     } else {
-                        if scene.tool == .probe, NSEvent.modifierFlags.contains(.shift), let probe = scene.probe {
+                        if scene.tool == .probe, scene.isPressed(.shift), let probe = scene.probe {
                             dragMode = .probeVertical
                             probeGrabOffset = probeHit(at: value.startLocation, camera: camera, probe: probe)
                                 .map { probe.z - $0.z } ?? 0
@@ -265,7 +284,7 @@ struct FieldCanvas3DView: View {
                             probeGrabOffsetXY = Vec3(x: probe.x - hit.x, y: probe.y - hit.y, z: 0)
                         } else if scene.tool == .probe {
                             dragMode = .background(orbiting: false)
-                        } else if NSEvent.modifierFlags.contains(.command) {
+                        } else if scene.isPressed(.command) {
                             // Con un elemento da inserire attivo, ⌘ + trascina ruota comunque la camera
                             // (senza posizionare la sonda al rilascio).
                             dragMode = .background(orbiting: true)
@@ -276,7 +295,10 @@ struct FieldCanvas3DView: View {
                 }
                 switch dragMode {
                 case .create:
-                    if scene.tool.isLineTool {
+                    if scene.tool == .positive || scene.tool == .negative {
+                        // Mostra dove cadrà la carica (punto della griglia più vicino).
+                        scene.snapMarker = snapStep(camera) == nil ? nil : groundPoint(value.startLocation, camera: camera)
+                    } else if scene.tool.isLineTool {
                         scene.draft = draftShape(from: value.startLocation, to: value.location, camera: camera)
                     } else if scene.tool.isSurfaceTool {
                         scene.draftSurface = draftSurface(from: value.startLocation, to: value.location, camera: camera)
@@ -306,12 +328,21 @@ struct FieldCanvas3DView: View {
                                                     + Double(value.location.y - lastDragPoint.y) * orbitSpeed,
                                                     -1.45), 1.45)
                     }
-                case nil:
+                case .cancelled, nil:
                     break
                 }
                 lastDragPoint = value.location
             }
             .onEnded { value in
+                if scene.multiTouchSeen || dragMode == .cancelled {
+                    scene.snapMarker = nil
+                    scene.draft = nil
+                    scene.draftSurface = nil
+                    scene.draftVolume = nil
+                    scene.launchPreview = nil
+                    dragMode = nil
+                    return
+                }
                 // Un click senza trascinamento sullo sfondo posiziona la sonda.
                 if case .background(let orbiting) = dragMode, !orbiting {
                     setProbe(at: value.location, camera: camera)
@@ -319,6 +350,7 @@ struct FieldCanvas3DView: View {
                 if dragMode == .create {
                     finishCreation(from: value.startLocation, to: value.location, camera: camera)
                 }
+                scene.snapMarker = nil
                 scene.draft = nil
                 scene.draftSurface = nil
                 scene.draftVolume = nil
@@ -350,7 +382,7 @@ struct FieldCanvas3DView: View {
     private func draftShape(from start: CGPoint, to end: CGPoint, camera: Camera3D) -> LineCharge? {
         guard let a = groundPoint(start, camera: camera), let b = groundPoint(end, camera: camera) else { return nil }
         return scene.lineCharge(for: scene.tool, from: a, to: b, ringNormal: Vec3(x: 0, y: 0, z: 1),
-                                negative: NSEvent.modifierFlags.contains(.option), step: snapStep(camera))
+                                negative: scene.isPressed(.option), step: snapStep(camera))
     }
 
     /// Anteprima della superficie che lo strumento attivo crea trascinando da `start` a `end`
@@ -358,7 +390,7 @@ struct FieldCanvas3DView: View {
     private func draftSurface(from start: CGPoint, to end: CGPoint, camera: Camera3D) -> SurfaceCharge? {
         guard let a = groundPoint(start, camera: camera), let b = groundPoint(end, camera: camera) else { return nil }
         return scene.surfaceCharge(for: scene.tool, from: a, to: b, normal: Vec3(x: 0, y: 0, z: 1),
-                                   negative: NSEvent.modifierFlags.contains(.option), step: snapStep(camera))
+                                   negative: scene.isPressed(.option), step: snapStep(camera))
     }
 
     /// Anteprima del volume che lo strumento attivo crea trascinando da `start` a `end`
@@ -366,7 +398,7 @@ struct FieldCanvas3DView: View {
     private func draftVolume(from start: CGPoint, to end: CGPoint, camera: Camera3D) -> VolumeCharge? {
         guard let a = groundPoint(start, camera: camera), let b = groundPoint(end, camera: camera) else { return nil }
         return scene.volumeCharge(for: scene.tool, from: a, to: b, normal: Vec3(x: 0, y: 0, z: 1),
-                                  negative: NSEvent.modifierFlags.contains(.option), step: snapStep(camera))
+                                  negative: scene.isPressed(.option), step: snapStep(camera))
     }
 
     /// Fine del gesto con uno strumento di inserimento: aggiunge la carica o la distribuzione.
@@ -393,7 +425,7 @@ struct FieldCanvas3DView: View {
         case .testCharge:
             // Parte dal punto del click, con la velocità data dal trascinamento (nel piano orizzontale).
             if let a = exactGroundPoint(start, camera: camera), let b = exactGroundPoint(end, camera: camera) {
-                scene.launchParticle(at: a, drag: b - a)
+                scene.placeParticle(at: a, drag: b - a)
             }
         }
     }
@@ -403,8 +435,8 @@ struct FieldCanvas3DView: View {
     private func moveSource(_ id: FieldSource.ID, vertical: Bool, to point: CGPoint, camera: Camera3D) {
         guard let index = scene.sources.firstIndex(where: { $0.id == id }) else { return }
         let current = scene.sources[index].position
-        // L'aggancio alla griglia vale solo con gli strumenti di inserimento.
-        let step = scene.tool == .probe ? nil : snapStep(camera)
+        // Anche lo spostamento si aggancia alla griglia (se l'aggancio è attivo), con qualunque strumento.
+        let step = snapStep(camera)
         if vertical {
             var normal = Vec3(x: camera.forward.x, y: camera.forward.y, z: 0).normalized
             if normal.length == 0 { normal = Vec3(x: 0, y: 1, z: 0) } // vista dall'alto
@@ -416,6 +448,7 @@ struct FieldCanvas3DView: View {
             scene.sources[index].position.x = snapped.x
             scene.sources[index].position.y = snapped.y
         }
+        scene.snapMarker = step == nil ? nil : scene.sources[index].position
     }
 
     private func setProbe(at point: CGPoint, camera: Camera3D) {
@@ -427,7 +460,7 @@ struct FieldCanvas3DView: View {
             scene.probe = planeOrigin
         } else if let hit = camera.intersect(through: point, planePoint: planeOrigin, normal: Vec3(x: 0, y: 0, z: 1)) {
             // Aggancio alla figura più vicina sul piano della sonda (⌥ lo esclude).
-            if scene.snapsProbeToFigures, !NSEvent.modifierFlags.contains(.option),
+            if scene.snapsProbeToFigures, !scene.isPressed(.option),
                let snapped = scene.snapToFigures(hit, axis: .z, height: scene.probeHeight,
                                                  tolerance: 10 * camera.metersPerPixel,
                                                  focus: scene.cameraTarget, extent: scene.cameraDistance * 3) {
@@ -550,6 +583,7 @@ struct FieldCanvas3DView: View {
                 return flat
             }
         }
+        drawSnapPoints(in: &context, camera: camera)
         for line in lines {
             drawLine(line, in: &context, camera: camera)
         }
@@ -606,6 +640,33 @@ struct FieldCanvas3DView: View {
         }
         animation.drawParticle(in: &context)
         animation.drawLaunchPreview(in: &context)
+        if let marker = scene.snapMarker, let p = camera.project(marker)?.point {
+            context.stroke(Path(ellipseIn: CGRect(x: p.x - 9, y: p.y - 9, width: 18, height: 18)),
+                           with: .color(.accentColor), lineWidth: 2)
+            let label = Text("x = \(String(format: "%.4g", marker.x))   y = \(String(format: "%.4g", marker.y))   z = \(String(format: "%.4g", marker.z)) m")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Color.accentColor)
+            context.draw(label, at: CGPoint(x: p.x + 14, y: p.y - 14), anchor: .leading)
+        }
+    }
+
+    /// Punti di aggancio sul piano alla quota della sonda, attorno al punto osservato: visibili con uno strumento
+    /// di inserimento attivo e mentre si sposta una carica.
+    private func drawSnapPoints(in context: inout GraphicsContext, camera: Camera3D) {
+        guard scene.tool != .probe || { if case .source = dragMode { return true } else { return false } }(),
+              let step = snapStep(camera) else { return }
+        let reach = 15
+        let cx = Int((scene.cameraTarget.x / step).rounded()), cy = Int((scene.cameraTarget.y / step).rounded())
+        var path = Path()
+        for i in (cx - reach)...(cx + reach) {
+            for j in (cy - reach)...(cy + reach) {
+                let p = Vec3(x: Double(i) * step, y: Double(j) * step, z: scene.probeHeight)
+                if let screen = camera.project(p)?.point {
+                    path.addEllipse(in: CGRect(x: screen.x - 1.5, y: screen.y - 1.5, width: 3, height: 3))
+                }
+            }
+        }
+        context.fill(path, with: .color(.secondary.opacity(0.6)))
     }
 
     /// Distribuzione lineare di carica: rossa se positiva, blu se negativa (tratti ritagliati sul piano vicino).
@@ -629,8 +690,8 @@ struct FieldCanvas3DView: View {
         var result: [Vec3] = []
         for index in polygon.indices {
             let a = polygon[index], b = polygon[(index + 1) % polygon.count]
-            let da = camera.depth(of: a) - Camera3D.nearPlane
-            let db = camera.depth(of: b) - Camera3D.nearPlane
+            let da = camera.depth(of: a) - camera.nearPlane
+            let db = camera.depth(of: b) - camera.nearPlane
             if da >= 0 { result.append(a) }
             if (da >= 0) != (db >= 0) { result.append(a + (b - a) * (da / (da - db))) }
         }
@@ -873,7 +934,7 @@ struct FieldCanvas3DView: View {
             if needsMove { path.move(to: a) }
             path.addLine(to: b)
             // Se la fine è stata ritagliata, il segmento successivo deve ripartire con un nuovo `move`.
-            needsMove = camera.depth(of: line.points[i]) <= Camera3D.nearPlane
+            needsMove = camera.depth(of: line.points[i]) <= camera.nearPlane
         }
         context.stroke(path, with: .color(color), lineWidth: width)
 

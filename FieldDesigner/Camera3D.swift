@@ -10,8 +10,6 @@ import CoreGraphics
 /// Fornisce la proiezione dei punti sullo schermo e il percorso inverso (raggi per il picking).
 struct Camera3D {
     static let verticalFOV = 45.0 * Double.pi / 180
-    /// Piano vicino: deve restare sotto la distanza minima di zoom, altrimenti il punto osservato verrebbe ritagliato.
-    static let nearPlane = 0.01
 
     let size: CGSize
     let distance: Double
@@ -36,6 +34,10 @@ struct Camera3D {
         focal = Double(size.height) / (2 * tan(Self.verticalFOV / 2))
     }
 
+    /// Piano vicino, in proporzione alla distanza dal punto osservato (che così non viene mai ritagliato, a qualunque
+    /// scala: da un atomo a un pianeta).
+    var nearPlane: Double { distance * 1e-3 }
+
     /// Dimensione in metri di un pixel a distanza `distance` dalla camera.
     var metersPerPixel: Double {
         focal > 0 ? distance / focal : 0
@@ -50,7 +52,7 @@ struct Camera3D {
     func project(_ p: Vec3) -> (point: CGPoint, depth: Double)? {
         let v = p - position
         let depth = v.dot(forward)
-        guard depth > Self.nearPlane else { return nil }
+        guard depth > nearPlane else { return nil }
         return (CGPoint(x: Double(size.width) / 2 + focal * v.dot(right) / depth,
                         y: Double(size.height) / 2 - focal * v.dot(up) / depth),
                 depth)
@@ -62,11 +64,11 @@ struct Camera3D {
         let db = (b - position).dot(forward)
         var start = a
         var end = b
-        if da <= Self.nearPlane && db <= Self.nearPlane { return nil }
-        if da <= Self.nearPlane {
-            start = a + (b - a) * ((Self.nearPlane - da) / (db - da))
-        } else if db <= Self.nearPlane {
-            end = b + (a - b) * ((Self.nearPlane - db) / (da - db))
+        if da <= nearPlane && db <= nearPlane { return nil }
+        if da <= nearPlane {
+            start = a + (b - a) * ((nearPlane - da) / (db - da))
+        } else if db <= nearPlane {
+            end = b + (a - b) * ((nearPlane - db) / (da - db))
         }
         guard let ps = project(start), let pe = project(end) else { return nil }
         return (ps.point, pe.point)
